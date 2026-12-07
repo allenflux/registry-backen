@@ -9,7 +9,6 @@ import (
 	"github.com/newrelic/go-agent/v3/integrations/nrecho-v4"
 	"github.com/newrelic/go-agent/v3/newrelic"
 	"github.com/rs/zerolog/log"
-	"net/http"
 	"registry-backend/config"
 	generated "registry-backend/drip"
 	"registry-backend/ent"
@@ -156,7 +155,14 @@ func (s *Server) Start() error {
 	e.GET("/openapi", handler.SwaggerHandler)
 	e.GET("/health", s.HealthCheckHandler)
 
-	if artifacts, ok := s.Dependencies.StorageService.(http.Handler); ok {
+	artifacts := storage.LocalArtifactHandler(s.Dependencies.StorageService, func(ctx context.Context, object string) error {
+		err := impl.RegistryService.CompleteLocalNodeUpload(ctx, s.Client, object)
+		if err != nil {
+			log.Error().Err(err).Str("artifact", object).Msg("Failed to publish validated node ZIP")
+		}
+		return err
+	})
+	if artifacts != nil {
 		e.Pre(func(next echo.HandlerFunc) echo.HandlerFunc {
 			return func(c echo.Context) error {
 				if strings.HasPrefix(c.Request().URL.Path, storage.LocalArtifactPath+"/") {

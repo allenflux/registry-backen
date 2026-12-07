@@ -548,7 +548,11 @@ func (s *DripStrictServerImplementation) PublishNodeVersion(
 	}
 
 	apiNodeVersion := s.apiNodeVersion(nodeVersionCreation.NodeVersion)
-	log.Ctx(ctx).Info().Msgf("Node version %s published successfully", nodeVersionCreation.NodeVersion.ID)
+	if s.config != nil && s.config.NodePackStorageDir != "" {
+		log.Ctx(ctx).Info().Msgf("Issued ZIP upload URL for node version %s", nodeVersionCreation.NodeVersion.ID)
+	} else {
+		log.Ctx(ctx).Info().Msgf("Node version %s published successfully", nodeVersionCreation.NodeVersion.ID)
+	}
 	return drip.PublishNodeVersion201JSONResponse{
 		NodeVersion: apiNodeVersion,
 		SignedUrl:   &nodeVersionCreation.SignedUrl,

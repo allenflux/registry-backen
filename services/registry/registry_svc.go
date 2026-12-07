@@ -24,6 +24,7 @@ import (
 	"registry-backend/ent/publisher"
 	"registry-backend/ent/publisherpermission"
 	"registry-backend/ent/schema"
+	"registry-backend/ent/storagefile"
 	"registry-backend/ent/user"
 	"registry-backend/entity"
 	"registry-backend/gateways/algolia"
@@ -36,6 +37,7 @@ import (
 	"registry-backend/tracing"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -47,6 +49,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+const awaitingLocalNodeUpload = "Waiting for a validated node ZIP"
+
 type RegistryService struct {
 	storageService storage.StorageService
 	pubsubService  pubsub.PubSubService
@@ -56,7 +60,8 @@ type RegistryService struct {
 	config         *config.Config
 	newRelicApp    *newrelic.Application
 
-	listNodeCache *ristretto.Cache[string, *entity.ListNodesResult]
+	listNodeCache   *ristretto.Cache[string, *entity.ListNodesResult]
+	catalogRevision atomic.Uint64
 }
 
 func NewRegistryService(storageSvc storage.StorageService, pubsubService pubsub.PubSubService, slackSvc gateway.SlackService, discordSvc discord.DiscordService, algoliaSvc algolia.AlgoliaService, config *config.Config, newRelicApp *newrelic.Application) *RegistryService {
@@ -117,7 +122,7 @@ func (s *RegistryService) ListNodesWithCache(
 	tracing.TraceDefaultSegment(ctx, "RegistryService.ListNodesWithCache")()
 
 	// Generate a unique hash for the cache key based on filters, page, and limit
-	key := s.generateCacheKey(page, limit, filter)
+	key := fmt.Sprintf("%d:%s", s.catalogRevision.Load(), s.generateCacheKey(page, limit, filter))
 
 	// Skip cache lookup if 'latest' flag is set
 	if !latest {
@@ -476,10 +481,11 @@ func (s *RegistryService) CreateNodeVersion(
 	}
 	nodeVersion.Version = proto.String(version.String())
 
+	localUpload := s.config.NodePackStorageDir != ""
 	bucketName := s.config.CloudStorageBucketName
 	objectPath := fmt.Sprintf("%s/%s/%s/node.zip", publisherID, nodeID, *nodeVersion.Version)
 	fileURL := fmt.Sprintf("https://storage.googleapis.com/%s/%s", bucketName, objectPath)
-	if s.config.NodePackStorageDir != "" {
+	if localUpload {
 		object := url.URL{Path: objectPath}
 		fileURL = s.config.NodePackBaseURL.JoinPath(object.EscapedPath()).String()
 	}
@@ -487,6 +493,19 @@ func (s *RegistryService) CreateNodeVersion(
 		signedUrl, err := s.storageService.GenerateSignedURL(bucketName, objectPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate signed url: %w", err)
+		}
+
+		if localUpload {
+			reservation, err := tx.NodeVersion.Query().
+				Where(localUploadObject(bucketName, objectPath), nodeversion.StatusEQ(schema.NodeVersionStatusPending),
+					nodeversion.StatusReasonEQ(awaitingLocalNodeUpload)).
+				Only(ctx)
+			if err == nil {
+				return &NodeVersionCreation{NodeVersion: reservation, SignedUrl: signedUrl}, nil
+			}
+			if !ent.IsNotFound(err) {
+				return nil, fmt.Errorf("failed to look up ZIP upload reservation: %w", err)
+			}
 		}
 
 		storageFile, err := tx.StorageFile.Create().
@@ -500,9 +519,15 @@ func (s *RegistryService) CreateNodeVersion(
 		}
 		newNodeVersion := mapper.ApiCreateNodeVersionToDb(nodeID, nodeVersion, tx.Client())
 		newNodeVersion.SetStorageFile(storageFile)
+		if localUpload {
+			newNodeVersion.SetStatus(schema.NodeVersionStatusPending).SetStatusReason(awaitingLocalNodeUpload)
+		}
 		createdNodeVersion, err := newNodeVersion.Save(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create node version: %w", err)
+		}
+		if localUpload {
+			return &NodeVersionCreation{NodeVersion: createdNodeVersion, SignedUrl: signedUrl}, nil
 		}
 
 		err = s.algolia.IndexNodeVersions(ctx, createdNodeVersion)
@@ -549,10 +574,53 @@ type NodeVersionCreation struct {
 	SignedUrl   string
 }
 
+func localUploadObject(bucket, object string) predicate.NodeVersion {
+	return nodeversion.HasStorageFileWith(
+		storagefile.BucketNameEQ(bucket),
+		storagefile.FilePathEQ(object),
+	)
+}
+
+// CompleteLocalNodeUpload makes a version visible once its validated ZIP is stored.
+func (s *RegistryService) CompleteLocalNodeUpload(ctx context.Context, client *ent.Client, object string) error {
+	objectMatch := localUploadObject(s.config.CloudStorageBucketName, object)
+	updated, err := client.NodeVersion.Update().
+		Where(objectMatch, nodeversion.StatusEQ(schema.NodeVersionStatusPending),
+			nodeversion.StatusReasonEQ(awaitingLocalNodeUpload)).
+		SetStatus(schema.NodeVersionStatusActive).
+		SetStatusReason("").
+		Save(ctx)
+	if err != nil {
+		return fmt.Errorf("complete ZIP upload: %w", err)
+	}
+	if updated == 0 {
+		// A repeated PUT can arrive after another request finished publication.
+		complete, err := client.NodeVersion.Query().
+			Where(objectMatch, nodeversion.StatusReasonNEQ(awaitingLocalNodeUpload)).
+			Exist(ctx)
+		if err != nil {
+			return fmt.Errorf("check ZIP upload publication: %w", err)
+		}
+		if !complete {
+			return errors.New("no matching node version awaiting ZIP upload")
+		}
+		return nil
+	}
+	s.catalogRevision.Add(1)
+	return nil
+}
+
+func (s *RegistryService) publishedVersions(query *ent.NodeVersionQuery) *ent.NodeVersionQuery {
+	if s.config != nil && s.config.NodePackStorageDir != "" {
+		query.Where(nodeversion.StatusReasonNEQ(awaitingLocalNodeUpload))
+	}
+	return query
+}
+
 func (s *RegistryService) ListNodeVersions(ctx context.Context, client *ent.Client, filter *entity.NodeVersionFilter) (*entity.ListNodeVersionsResult, error) {
 	defer tracing.TraceDefaultSegment(ctx, "RegistryService.ListNodeVersions")()
 
-	query := client.NodeVersion.Query().
+	query := s.publishedVersions(client.NodeVersion.Query()).
 		WithStorageFile().
 		Order(ent.Desc(nodeversion.FieldVersion))
 
@@ -658,8 +726,7 @@ func (s *RegistryService) GetNodeVersionByVersion(ctx context.Context, client *e
 	defer tracing.TraceDefaultSegment(ctx, "RegistryService.GetNodeVersionByVersion")()
 
 	log.Ctx(ctx).Info().Msgf("getting node version %v@%v", nodeId, nodeVersion)
-	return client.NodeVersion.
-		Query().
+	return s.publishedVersions(client.NodeVersion.Query()).
 		Where(nodeversion.VersionEQ(nodeVersion)).
 		Where(nodeversion.NodeIDEQ(nodeId)).
 		WithStorageFile().
@@ -716,8 +783,7 @@ func (s *RegistryService) GetLatestNodeVersion(ctx context.Context, client *ent.
 	defer tracing.TraceDefaultSegment(ctx, "RegistryService.GetLatestNodeVersion")()
 
 	log.Ctx(ctx).Info().Msgf("Getting latest version of node: %v", nodeId)
-	nodeVersion, err := client.NodeVersion.
-		Query().
+	nodeVersion, err := s.publishedVersions(client.NodeVersion.Query()).
 		Where(nodeversion.NodeIDEQ(nodeId)).
 		Where(nodeversion.StatusIn(
 			schema.NodeVersionStatusActive,
@@ -1382,6 +1448,24 @@ func (s *RegistryService) indexNodes(ctx context.Context, client *ent.Client, no
 
 func (s *RegistryService) decorateNodeQueryWithLatestVersion(q *ent.NodeQuery) *ent.NodeQuery {
 	return q.WithVersions(func(q *ent.NodeVersionQuery) {
+		if s.config != nil && s.config.NodePackStorageDir != "" {
+			s.publishedVersions(q).WithStorageFile()
+			q.Modify(func(outer *sql.Selector) {
+				versions := sql.Table(nodeversion.Table).As("published_versions")
+				latest := sql.Dialect(outer.Dialect()).Select(sql.Max(versions.C(nodeversion.FieldCreateTime))).
+					From(versions).
+					Where(sql.And(
+						sql.ColumnsEQ(versions.C(nodeversion.FieldNodeID), outer.C(nodeversion.FieldNodeID)),
+						sql.NEQ(versions.C(nodeversion.FieldStatusReason), awaitingLocalNodeUpload),
+					))
+				outer.Where(sql.P(func(b *sql.Builder) {
+					b.Ident(outer.C(nodeversion.FieldCreateTime)).WriteOp(sql.OpEQ).Wrap(func(b *sql.Builder) {
+						b.Join(latest)
+					})
+				}))
+			})
+			return
+		}
 		q.Modify(func(s *sql.Selector) {
 			s.Where(sql.ExprP(
 				`(node_id, create_time) IN (
