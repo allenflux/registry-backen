@@ -1,0 +1,11 @@
+[project]
+name = "example-crc32c"
+version = "1.0.0"
+description = "ComfyUI node using a private Rust library to calculate CRC-32C"
+license = "GPL-3.0-only"
+
+[project.urls]
+Repository = "https://example.org/your-team/registry-backend"
+
+[tool.comfy]
+PublisherId = "example"

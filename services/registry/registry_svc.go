@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"registry-backend/common"
 	"registry-backend/config"
 	"registry-backend/db"
@@ -466,30 +467,36 @@ func (s *RegistryService) CreateNodeVersion(
 
 	log.Ctx(ctx).Info().Msgf(
 		"creating node version: %v for nodeId %v", nodeVersion, nodeID)
+	if nodeVersion.Version == nil {
+		return nil, fmt.Errorf("node version is required")
+	}
+	version, err := semver.NewVersion(*nodeVersion.Version)
+	if err != nil {
+		return nil, err
+	}
+	nodeVersion.Version = proto.String(version.String())
+
 	bucketName := s.config.CloudStorageBucketName
+	objectPath := fmt.Sprintf("%s/%s/%s/node.zip", publisherID, nodeID, *nodeVersion.Version)
+	fileURL := fmt.Sprintf("https://storage.googleapis.com/%s/%s", bucketName, objectPath)
+	if s.config.NodePackStorageDir != "" {
+		object := url.URL{Path: objectPath}
+		fileURL = s.config.NodePackBaseURL.JoinPath(object.EscapedPath()).String()
+	}
 	return db.WithTxResult(ctx, client, func(tx *ent.Tx) (*NodeVersionCreation, error) {
-		// If the node version is not provided, we will generate a new version
-		if nodeVersion.Version != nil {
-			defaultVersion, err := semver.NewVersion(*nodeVersion.Version)
-			if err != nil {
-				return nil, err
-			}
-
-			nodeVersion.Version = proto.String(defaultVersion.String())
-		}
-
-		// Create a new storage file for the node version
-		objectPath := fmt.Sprintf("%s/%s/%s/%s", publisherID, nodeID, *nodeVersion.Version, "node.zip")
-		storageFile := tx.StorageFile.Create().
-			SetBucketName(bucketName).
-			SetFilePath(objectPath).
-			SetFileType("zip").
-			// Sample URL: https://storage.googleapis.com/comfy-registry/james-test-publisher/comfyui-inspire-pack/1.0.0/node.zip
-			SetFileURL(fmt.Sprintf("https://storage.googleapis.com/%s/%s", bucketName, objectPath)).
-			SaveX(ctx)
 		signedUrl, err := s.storageService.GenerateSignedURL(bucketName, objectPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate signed url: %w", err)
+		}
+
+		storageFile, err := tx.StorageFile.Create().
+			SetBucketName(bucketName).
+			SetFilePath(objectPath).
+			SetFileType("zip").
+			SetFileURL(fileURL).
+			Save(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create registry storage file: %w", err)
 		}
 		newNodeVersion := mapper.ApiCreateNodeVersionToDb(nodeID, nodeVersion, tx.Client())
 		newNodeVersion.SetStorageFile(storageFile)

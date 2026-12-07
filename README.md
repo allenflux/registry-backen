@@ -28,6 +28,32 @@ python3 scripts/node_pack.py publish /tmp/node-packs/example-crc32c-1.0.0.zip \
 
 将 `RegistryCRC32C` 的输入设为 `123456789`，输出接到 `PreviewAny`，结果应为 `e3069283`。当前镜像的一组锁定版本对应一个目标平台；不同平台的原生制品需要独立发布版本。
 
+### 在 VPS 上运行私库
+
+`docker-compose.vps.yml` 启动 Registry 和 PostgreSQL，用独立的命名卷保存节点 ZIP 和数据库。首次启动会建立数据库表。默认监听 `127.0.0.1:18082`，可在 VPS 上直接访问，也可通过 SSH 转发。
+
+在 VPS 的仓库目录中，首次部署生成 `.env` 并启动服务。`.env` 中的密码和签名密钥要随部署持久保管。
+
+```sh
+umask 077
+if [ ! -e .env ]; then
+  printf 'REGISTRY_DB_PASSWORD=%s\nREGISTRY_JWT_SECRET=%s\n' \
+    "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+fi
+docker compose -f docker-compose.vps.yml up --build -d --wait
+curl -fsS http://127.0.0.1:18082/health
+```
+
+从客户端建立 SSH 隧道时，两端使用同一个端口，使私库返回的制品地址也能通过隧道访问。
+
+```sh
+ssh -N -L 18082:127.0.0.1:18082 vps
+```
+
+通过 HTTPS 域名访问时，将反向代理指向 Registry 的回环端口，并在 `.env` 设置 `REGISTRY_EXTERNAL_URL=https://registry.example.com`。该地址应同时代理 Registry API 和 `/artifacts/`，`COMFY_REGISTRY_URL` 使用同一域名。若改用另一个回环端口，可设置 `REGISTRY_HTTP_PORT`。
+
+在 VPS 上用 `docker compose -f docker-compose.vps.yml exec -T registry /go/bin/app bootstrap-publisher <发布者ID>` 生成发布凭据。发布端从密钥管理系统将凭据传给 `COMFY_REGISTRY_TOKEN`，节点包中 `PublisherId` 填对应发布者 ID。
+
 ## Local Development
 
 ### Golang

@@ -97,6 +97,7 @@ func main() {
 		IDTokenAudience:                      os.Getenv("ID_TOKEN_AUDIENCE"),
 		CloudStorageBucketName:               os.Getenv("CLOUD_STORAGE_BUCKET_NAME"),
 		NodePackBaseURL:                      nodePackBaseURL,
+		NodePackStorageDir:                   os.Getenv("NODE_PACK_STORAGE_DIR"),
 		MixpanelToken:                        os.Getenv("MIXPANEL_TOKEN"),
 		PubSubTopic:                          os.Getenv("PUBSUB_TOPIC"),
 		NewRelicLicenseKey:                   os.Getenv("NEW_RELIC_LICENSE_KEY"),
@@ -119,12 +120,28 @@ func main() {
 	}
 	defer client.Close() // Ensure the database client is closed when the application exits
 
+	if len(os.Args) > 1 && dripEnv == "selfhosted" {
+		if len(os.Args) != 3 || os.Args[1] != "bootstrap-publisher" {
+			log.Fatal().Msg("Usage: app bootstrap-publisher PUBLISHER_ID")
+		}
+		token, err := bootstrapPublisher(context.Background(), client, os.Args[2])
+		if err != nil {
+			log.Fatal().Err(err).Msg("Failed to bootstrap publisher")
+		}
+		fmt.Println(token)
+		return
+	}
+
 	// Run database migrations in local development to keep the schema up to date
 	if dripEnv == "localdev" {
 		log.Info().Msg("Running migrations for local development.")
 		if err := client.Schema.Create(context.Background(),
 			migrate.WithDropIndex(true), migrate.WithDropColumn(true)); err != nil {
 			log.Fatal().Err(err).Msg("Failed to create schema resources during migration.")
+		}
+	} else if dripEnv == "selfhosted" {
+		if err := client.Schema.Create(context.Background()); err != nil {
+			log.Fatal().Err(err).Msg("Failed to apply Registry database schema")
 		}
 	}
 

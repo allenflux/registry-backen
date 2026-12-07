@@ -18,6 +18,7 @@ type Config struct {
 	AlgoliaAPIKey                        string
 	CloudStorageBucketName               string
 	NodePackBaseURL                      *url.URL
+	NodePackStorageDir                   string
 	MixpanelToken                        string
 	PubSubTopic                          string
 	NewRelicLicenseKey                   string

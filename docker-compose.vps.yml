@@ -1,0 +1,48 @@
+name: comfy-registry
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: registry
+      POSTGRES_DB: registry
+      POSTGRES_PASSWORD: ${REGISTRY_DB_PASSWORD:?Set REGISTRY_DB_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "registry", "-d", "registry"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  registry:
+    image: ${REGISTRY_IMAGE:-registry-backend:local}
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DRIP_ENV: selfhosted
+      PROJECT_ID: registry-selfhosted
+      LOG_LEVEL: info
+      JWT_SECRET: ${REGISTRY_JWT_SECRET:?Set REGISTRY_JWT_SECRET}
+      DB_CONNECTION_STRING: "host=postgres port=5432 user=registry dbname=registry password=${REGISTRY_DB_PASSWORD:?Set REGISTRY_DB_PASSWORD} sslmode=disable"
+      CLOUD_STORAGE_BUCKET_NAME: registry
+      NODE_PACK_STORAGE_DIR: /var/lib/registry/artifacts
+      NODE_PACK_BASE_URL: "${REGISTRY_EXTERNAL_URL:-http://127.0.0.1:${REGISTRY_HTTP_PORT:-18082}}/artifacts"
+    ports:
+      - "${REGISTRY_BIND_ADDRESS:-127.0.0.1}:${REGISTRY_HTTP_PORT:-18082}:8080"
+    volumes:
+      - node-artifacts:/var/lib/registry/artifacts
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      start_period: 15s
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+volumes:
+  postgres-data:
+  node-artifacts:

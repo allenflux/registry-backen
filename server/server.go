@@ -9,6 +9,7 @@ import (
 	"github.com/newrelic/go-agent/v3/integrations/nrecho-v4"
 	"github.com/newrelic/go-agent/v3/newrelic"
 	"github.com/rs/zerolog/log"
+	"net/http"
 	"registry-backend/config"
 	generated "registry-backend/drip"
 	"registry-backend/ent"
@@ -22,6 +23,7 @@ import (
 	"registry-backend/server/middleware"
 	"registry-backend/server/middleware/authentication"
 	drip_authorization "registry-backend/server/middleware/authorization"
+	"strings"
 )
 
 type ServerDependencies struct {
@@ -52,7 +54,7 @@ func NewServer(client *ent.Client, config *config.Config) (*Server, error) {
 		newrelic.ConfigAppLogForwardingEnabled(true),
 		newrelic.ConfigDebugLogger(log.Logger),
 		newrelic.ConfigDistributedTracerEnabled(true),
-		newrelic.ConfigEnabled(true),
+		newrelic.ConfigEnabled(config.DripEnv != "selfhosted" || config.NewRelicLicenseKey != ""),
 	)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to initialize NewRelic application")
@@ -89,20 +91,22 @@ func initializeDependencies(config *config.Config) (*ServerDependencies, error) 
 
 	discordService := discord.NewDiscordService(config)
 
-	mon, err := monitoring.NewMetricClient(context.Background())
-	if err != nil {
-		log.Error().Err(err).Msg("Failed to initialize monitoring client")
-		return nil, err
+	dependencies := &ServerDependencies{
+		StorageService: storageService,
+		SlackService:   slackService,
+		PubSubService:  pubsubService,
+		AlgoliaService: algoliaService,
+		DiscordService: discordService,
 	}
-
-	return &ServerDependencies{
-		StorageService:   storageService,
-		SlackService:     slackService,
-		PubSubService:    pubsubService,
-		AlgoliaService:   algoliaService,
-		DiscordService:   discordService,
-		MonitoringClient: *mon,
-	}, nil
+	if config.DripEnv != "selfhosted" && config.NodePackStorageDir == "" {
+		mon, err := monitoring.NewMetricClient(context.Background())
+		if err != nil {
+			log.Error().Err(err).Msg("Failed to initialize monitoring client")
+			return nil, err
+		}
+		dependencies.MonitoringClient = *mon
+	}
+	return dependencies, nil
 }
 
 func (s *Server) Start() error {
@@ -121,8 +125,10 @@ func (s *Server) Start() error {
 		},
 		AllowCredentials: true,
 	}))
-	e.Use(middleware.RequestLoggerMiddleware())
-	e.Use(middleware.ResponseLoggerMiddleware())
+	if s.Config.DripEnv != "selfhosted" && s.Config.NodePackStorageDir == "" {
+		e.Use(middleware.RequestLoggerMiddleware())
+		e.Use(middleware.ResponseLoggerMiddleware())
+	}
 	//e.Use(metric.MetricsMiddleware(&s.Dependencies.MonitoringClient, s.Config))
 	e.Use(authentication.FirebaseAuthMiddleware(s.Client))
 	e.Use(authentication.ServiceAccountAuthMiddleware())
@@ -149,6 +155,18 @@ func (s *Server) Start() error {
 	// Define public routes
 	e.GET("/openapi", handler.SwaggerHandler)
 	e.GET("/health", s.HealthCheckHandler)
+
+	if artifacts, ok := s.Dependencies.StorageService.(http.Handler); ok {
+		e.Pre(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c echo.Context) error {
+				if strings.HasPrefix(c.Request().URL.Path, storage.LocalArtifactPath+"/") {
+					artifacts.ServeHTTP(c.Response(), c.Request())
+					return nil
+				}
+				return next(c)
+			}
+		})
+	}
 
 	// Start the server
 	return e.Start(":8080")

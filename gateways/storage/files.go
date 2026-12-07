@@ -37,6 +37,9 @@ func NewStorageService(cfg *config.Config) (StorageService, error) {
 		log.Info().Msg("No storage configuration found, using noop implementation")
 		return &storageNoop{}, nil
 	}
+	if cfg.NodePackStorageDir != "" {
+		return newLocalStorage(cfg)
+	}
 
 	// Initialize GCP storage client
 	client, err := storage.NewClient(context.Background())
