@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net/url"
 	"registry-backend/drip"
 	"registry-backend/ent"
 	"registry-backend/ent/publisher"
@@ -20,6 +22,34 @@ import (
 	"github.com/rs/zerolog/log"
 	"google.golang.org/protobuf/proto"
 )
+
+// apiNodeVersion exposes the configured download origin without changing the storage
+// location used for signed uploads, node extraction, and scans.
+func (s *DripStrictServerImplementation) apiNodeVersion(nv *ent.NodeVersion) *drip.NodeVersion {
+	version := mapper.DbNodeVersionToApiNodeVersion(nv)
+	if nv == nil || s.config == nil || s.config.NodePackBaseURL == nil {
+		return version
+	}
+	file := nv.Edges.StorageFile
+	if nv.Status == schema.NodeVersionStatusBanned || nv.Status == schema.NodeVersionStatusDeleted ||
+		file == nil || file.BucketName != s.config.CloudStorageBucketName || !fs.ValidPath(file.FilePath) || file.FilePath == "." {
+		version.DownloadUrl = proto.String("")
+		return version
+	}
+	object := url.URL{Path: file.FilePath}
+	version.DownloadUrl = proto.String(s.config.NodePackBaseURL.JoinPath(object.EscapedPath()).String())
+	return version
+}
+
+func (s *DripStrictServerImplementation) track(ctx context.Context, event string, properties map[string]any) {
+	if s.MixpanelService == nil {
+		return
+	}
+	err := s.MixpanelService.Track(ctx, []*mixpanel.Event{s.MixpanelService.NewEvent(event, "", properties)})
+	if err != nil {
+		log.Ctx(ctx).Error().Msgf("Failed to track event w/ err: %v", err)
+	}
+}
 
 func (impl *DripStrictServerImplementation) ListPublishersForUser(
 	ctx context.Context, request drip.ListPublishersForUserRequestObject) (drip.ListPublishersForUserResponseObject, error) {
@@ -253,15 +283,7 @@ func (s *DripStrictServerImplementation) ListAllNodes(
 	ctx context.Context, request drip.ListAllNodesRequestObject) (drip.ListAllNodesResponseObject, error) {
 	defer tracing.TraceDefaultSegment(ctx, "DripStrictServerImplementation.ListAllNodes")()
 
-	err := s.MixpanelService.Track(ctx, []*mixpanel.Event{
-		s.MixpanelService.NewEvent("List All Nodes", "", map[string]any{
-			"page":  request.Params.Page,
-			"limit": request.Params.Limit,
-		}),
-	})
-	if err != nil {
-		log.Ctx(ctx).Error().Msgf("Failed to track event w/ err: %v", err)
-	}
+	s.track(ctx, "List All Nodes", map[string]any{"page": request.Params.Page, "limit": request.Params.Limit})
 
 	// Set default values for pagination parameters
 	page := 1
@@ -309,7 +331,7 @@ func (s *DripStrictServerImplementation) ListAllNodes(
 
 		// attach information of latest version if available
 		if len(dbNode.Edges.Versions) > 0 {
-			apiNode.LatestVersion = mapper.DbNodeVersionToApiNodeVersion(dbNode.Edges.Versions[0])
+			apiNode.LatestVersion = s.apiNodeVersion(dbNode.Edges.Versions[0])
 			apiNode.LatestVersion.StatusReason = nil
 		}
 
@@ -371,7 +393,7 @@ func (s *DripStrictServerImplementation) SearchNodes(ctx context.Context, reques
 		apiNode := mapper.DbNodeToApiNode(dbNode)
 		if len(dbNode.Edges.Versions) > 0 {
 			latestVersion := dbNode.Edges.Versions[0]
-			apiNode.LatestVersion = mapper.DbNodeVersionToApiNodeVersion(latestVersion)
+			apiNode.LatestVersion = s.apiNodeVersion(latestVersion)
 		}
 		apiNode.Publisher = mapper.DbPublisherToApiPublisher(dbNode.Edges.Publisher, false)
 		apiNodes = append(apiNodes, *apiNode)
@@ -423,7 +445,7 @@ func (s *DripStrictServerImplementation) GetNode(
 	}
 
 	apiNode := mapper.DbNodeToApiNode(node)
-	apiNode.LatestVersion = mapper.DbNodeVersionToApiNodeVersion(nodeVersion)
+	apiNode.LatestVersion = s.apiNodeVersion(nodeVersion)
 
 	log.Ctx(ctx).Info().Msgf("Node %s retrieved successfully", request.NodeId)
 	return drip.GetNode200JSONResponse(*apiNode), nil
@@ -468,7 +490,7 @@ func (s *DripStrictServerImplementation) ListNodeVersions(
 	nodeVersions := nodeVersionsResult.NodeVersions
 	apiNodeVersions := make([]drip.NodeVersion, 0, len(nodeVersions))
 	for _, dbNodeVersion := range nodeVersions {
-		apiNodeVersions = append(apiNodeVersions, *mapper.DbNodeVersionToApiNodeVersion(dbNodeVersion))
+		apiNodeVersions = append(apiNodeVersions, *s.apiNodeVersion(dbNodeVersion))
 	}
 
 	log.Ctx(ctx).Info().Msgf("Found %d versions for node %s", len(apiNodeVersions), request.NodeId)
@@ -525,7 +547,7 @@ func (s *DripStrictServerImplementation) PublishNodeVersion(
 		}, err
 	}
 
-	apiNodeVersion := mapper.DbNodeVersionToApiNodeVersion(nodeVersionCreation.NodeVersion)
+	apiNodeVersion := s.apiNodeVersion(nodeVersionCreation.NodeVersion)
 	log.Ctx(ctx).Info().Msgf("Node version %s published successfully", nodeVersionCreation.NodeVersion.ID)
 	return drip.PublishNodeVersion201JSONResponse{
 		NodeVersion: apiNodeVersion,
@@ -622,7 +644,7 @@ func (s *DripStrictServerImplementation) GetNodeVersion(
 		}, err
 	}
 
-	apiNodeVersion := mapper.DbNodeVersionToApiNodeVersion(nodeVersion)
+	apiNodeVersion := s.apiNodeVersion(nodeVersion)
 	log.Ctx(ctx).Info().Msgf("Node version %s retrieved successfully", request.VersionId)
 	return drip.GetNodeVersion200JSONResponse(*apiNodeVersion), nil
 }
@@ -729,64 +751,35 @@ func (s *DripStrictServerImplementation) InstallNode(
 		log.Ctx(ctx).Error().Msgf("Error retrieving node w/ err: %v", err)
 		return drip.InstallNode500JSONResponse{Message: "Failed to get node"}, err
 	}
-
-	// Install node version
-	if request.Params.Version == nil {
-		s.MixpanelService.Track(ctx, []*mixpanel.Event{
-			s.MixpanelService.NewEvent("Install Node", "", map[string]any{
-				"Node ID": request.NodeId,
-				"Version": "latest",
-			}),
-		})
-		nodeVersion, err := s.RegistryService.GetLatestNodeVersion(ctx, s.Client, request.NodeId)
-		if err == nil && nodeVersion == nil {
-			log.Ctx(ctx).Error().Msgf("Latest node version not found")
-			return drip.InstallNode404JSONResponse{Message: "Not found"}, nil
-		}
-		if err != nil {
-			errMessage := "Failed to get latest node version: " + err.Error()
-			log.Ctx(ctx).Error().Msgf("Error retrieving latest node version w/ err: %v", err)
-			return drip.InstallNode500JSONResponse{Message: errMessage}, err
-		}
-
-		_, err = s.RegistryService.RecordNodeInstallation(ctx, s.Client, node)
-		if err != nil {
-			errMessage := "Failed to get increment number of node version install: " + err.Error()
-			log.Ctx(ctx).Error().Msgf("Error incrementing number of latest node version install w/ err: %v", err)
-			return drip.InstallNode500JSONResponse{Message: errMessage}, err
-		}
-
-		return drip.InstallNode200JSONResponse(
-			*mapper.DbNodeVersionToApiNodeVersion(nodeVersion),
-		), nil
-	} else {
-
-		nodeVersion, err := s.RegistryService.GetNodeVersionByVersion(ctx, s.Client, request.NodeId, *request.Params.Version)
-		if ent.IsNotFound(err) {
-			log.Ctx(ctx).Error().Msgf("Error retrieving node version w/ err: %v", err)
-			return drip.InstallNode404JSONResponse{Message: "Not found"}, nil
-		}
-		if err != nil {
-			errMessage := "Failed to get specified node version: " + err.Error()
-			log.Ctx(ctx).Error().Msgf("Error retrieving node version w/ err: %v", err)
-			return drip.InstallNode500JSONResponse{Message: errMessage}, err
-		}
-		s.MixpanelService.Track(ctx, []*mixpanel.Event{
-			s.MixpanelService.NewEvent("Install Node", "", map[string]any{
-				"Node ID": request.NodeId,
-				"Version": request.Params.Version,
-			}),
-		})
-		_, err = s.RegistryService.RecordNodeInstallation(ctx, s.Client, node)
-		if err != nil {
-			errMessage := "Failed to get increment number of node version install: " + err.Error()
-			log.Ctx(ctx).Error().Msgf("Error incrementing number of latest node version install w/ err: %v", err)
-			return drip.InstallNode500JSONResponse{Message: errMessage}, err
-		}
-		return drip.InstallNode200JSONResponse(
-			*mapper.DbNodeVersionToApiNodeVersion(nodeVersion),
-		), nil
+	privateRegistry := s.config != nil && s.config.NodePackBaseURL != nil
+	if privateRegistry && node.Status != schema.NodeStatusActive {
+		return drip.InstallNode404JSONResponse{Message: "Node is unavailable in this registry"}, nil
 	}
+
+	var nodeVersion *ent.NodeVersion
+	versionLabel := "latest"
+	if request.Params.Version == nil {
+		nodeVersion, err = s.RegistryService.GetLatestNodeVersion(ctx, s.Client, request.NodeId)
+	} else {
+		versionLabel = *request.Params.Version
+		nodeVersion, err = s.RegistryService.GetNodeVersionByVersion(ctx, s.Client, request.NodeId, versionLabel)
+	}
+	if ent.IsNotFound(err) || (err == nil && nodeVersion == nil) {
+		return drip.InstallNode404JSONResponse{Message: "Not found"}, nil
+	}
+	if err != nil {
+		return drip.InstallNode500JSONResponse{Message: "Failed to get node version: " + err.Error()}, err
+	}
+
+	version := s.apiNodeVersion(nodeVersion)
+	if privateRegistry && *version.DownloadUrl == "" {
+		return drip.InstallNode404JSONResponse{Message: "No installable artifact in this registry"}, nil
+	}
+	s.track(ctx, "Install Node", map[string]any{"Node ID": request.NodeId, "Version": versionLabel})
+	if _, err := s.RegistryService.RecordNodeInstallation(ctx, s.Client, node); err != nil {
+		return drip.InstallNode500JSONResponse{Message: "Failed to increment node installations: " + err.Error()}, err
+	}
+	return drip.InstallNode200JSONResponse(*version), nil
 }
 
 func (s *DripStrictServerImplementation) GetPermissionOnPublisherNodes(
@@ -1029,7 +1022,7 @@ func (s *DripStrictServerImplementation) ListAllNodeVersions(
 	// Transform DB results into API results
 	apiNodeVersions := make([]drip.NodeVersion, 0, len(nodeVersionResults.NodeVersions))
 	for _, dbNodeVersion := range nodeVersionResults.NodeVersions {
-		apiNodeVersions = append(apiNodeVersions, *mapper.DbNodeVersionToApiNodeVersion(dbNodeVersion))
+		apiNodeVersions = append(apiNodeVersions, *s.apiNodeVersion(dbNodeVersion))
 	}
 
 	// Log success

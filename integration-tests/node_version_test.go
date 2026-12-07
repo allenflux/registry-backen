@@ -28,8 +28,11 @@ func TestRegistryNodeVersion(t *testing.T) {
 	defer cleanup()
 
 	// Initialize server implementation and authorization middleware
+	downloadBase, err := config.ParseNodePackBaseURL("https://packages.example.test/node-packs/")
+	require.NoError(t, err)
 	impl := NewStrictServerImplementationWithMocks(client, &config.Config{
 		CloudStorageBucketName: "test-bucket",
+		NodePackBaseURL:        downloadBase,
 	})
 	authz := authorization.NewAuthorizationManager(client, impl.RegistryService, impl.NewRelicApp).AuthorizationMiddleware()
 
@@ -49,7 +52,7 @@ func TestRegistryNodeVersion(t *testing.T) {
 	nodeVersion := randomNodeVersion(0)
 	signedUrl := "test-url"
 	downloadUrl := fmt.Sprintf(
-		"https://storage.googleapis.com/test-bucket/%s/%s/%s/node.zip", publisherId, *node.Id, *nodeVersion.Version)
+		"https://packages.example.test/node-packs/%s/%s/%s/node.zip", publisherId, *node.Id, *nodeVersion.Version)
 
 	// Mock external service responses for storage and Discord
 	impl.mockStorageService.

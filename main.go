@@ -77,6 +77,13 @@ func main() {
 	connectionString := os.Getenv("DB_CONNECTION_STRING")
 
 	// Build the application configuration
+	nodePackBaseURL, err := config.ParseNodePackBaseURL(os.Getenv("NODE_PACK_BASE_URL"))
+	if err != nil {
+		log.Fatal().Err(err).Msg("Invalid node pack storage configuration")
+	}
+	if nodePackBaseURL != nil && os.Getenv("CLOUD_STORAGE_BUCKET_NAME") == "" {
+		log.Fatal().Msg("CLOUD_STORAGE_BUCKET_NAME is required when NODE_PACK_BASE_URL is set")
+	}
 	appConfig := config.Config{
 		ProjectID:                            os.Getenv("PROJECT_ID"),
 		DripEnv:                              dripEnv,
@@ -89,6 +96,8 @@ func main() {
 		AlgoliaAPIKey:                        os.Getenv("ALGOLIA_API_KEY"),
 		IDTokenAudience:                      os.Getenv("ID_TOKEN_AUDIENCE"),
 		CloudStorageBucketName:               os.Getenv("CLOUD_STORAGE_BUCKET_NAME"),
+		NodePackBaseURL:                      nodePackBaseURL,
+		MixpanelToken:                        os.Getenv("MIXPANEL_TOKEN"),
 		PubSubTopic:                          os.Getenv("PUBSUB_TOPIC"),
 		NewRelicLicenseKey:                   os.Getenv("NEW_RELIC_LICENSE_KEY"),
 	}

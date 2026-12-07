@@ -10,6 +10,24 @@ The backend API server for [Comfy Registry](https://registry.comfy.org) and [Com
 
 [cli](https://github.com/Comfy-Org/comfy-cli)
 
+## 第一阶段：用私有 Registry 安装节点包
+
+Registry 的 API 和 ZIP 存储可以使用不同域名。将 `NODE_PACK_BASE_URL` 设置为自有制品域名上指向 `CLOUD_STORAGE_BUCKET_NAME` 桶根目录的 HTTPS 地址，例如 `https://nodes.example.com/packs`。安装接口会把桶内对象路径拼到该前缀后面。域名需要配置到实际存储或 CDN，已有版本也可使用新地址。发布仍使用上游的 GCS 签名 PUT；发布者需要该 Registry 的 publisher 和发布令牌。安装统计仅在配置 `MIXPANEL_TOKEN` 时启用。
+
+1. **构建。** 在与 ComfyUI 目标镜像的系统、架构及原生库兼容的构建环境中，先编译需要的原生扩展，再把它与 Python 入口、`pyproject.toml` 放在同一待发布目录。使用 Python 3.11+ 执行 `python3 scripts/node_pack.py build <待发布目录> --out <输出目录>`，会生成版本化 ZIP 以及 `.zip.sha256`。包应能使用宿主 PyTorch 和包内依赖直接运行。将原节点 `install.py` 中必要的构建步骤提前到构建环境完成。
+2. **发布。** 从密钥管理系统提供环境变量 `COMFY_REGISTRY_TOKEN`，执行 `python3 scripts/node_pack.py publish <节点.zip> --registry https://registry.example.com`。先向 Registry 登记版本，再向签名地址上传该 ZIP。上传成功并核对下载摘要后，才将版本和摘要交给镜像构建；只看到目录里出现新版本不能说明上传已经完成。
+3. **安装。** 在配套 ComfyUI 仓库的 Docker 构建中设置 `COMFY_REGISTRY_URL` 为私有 API 根地址，`COMFY_NODE_PACKS` 为以空格分隔的 `包名@版本#ZIP的SHA256`。镜像内的 Manager 会执行 `comfy node install`，核对摘要并跳过节点依赖安装。ComfyUI 启动后按原机制扫描 `custom_nodes/`。此阶段在镜像构建时完成安装。
+
+**可运行的 Rust 示例。** [CRC-32C 节点](examples/crc32c) 通过 Python 标准库加载包内原生库。安装 Rust 和 Python 3.11+ 后，以下命令会编译本机架构的库、检查已知输入、生成 ZIP 和摘要。在自己的 Registry 发布示例前，先将 `examples/crc32c/node/pyproject.toml` 中的发布者和源码地址改为实际值。
+
+```sh
+sh examples/crc32c/build.sh /tmp/node-packs
+python3 scripts/node_pack.py publish /tmp/node-packs/example-crc32c-1.0.0.zip \
+  --registry https://registry.example.com
+```
+
+将 `RegistryCRC32C` 的输入设为 `123456789`，输出接到 `PreviewAny`，结果应为 `e3069283`。当前镜像的一组锁定版本对应一个目标平台；不同平台的原生制品需要独立发布版本。
+
 ## Local Development
 
 ### Golang

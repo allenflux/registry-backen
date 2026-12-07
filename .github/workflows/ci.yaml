@@ -21,6 +21,11 @@ jobs:
     - name: Check out code into the Go module directory
       uses: actions/checkout@v3
 
+    - name: Test node packaging and build the native example
+      run: |
+        python3 -B -m unittest discover -s scripts -p test_node_pack.py
+        sh examples/crc32c/build.sh "$RUNNER_TEMP/node-packs"
+
     - name: Get dependencies
       run: go mod download
 

@@ -17,6 +17,7 @@ import (
 
 type DripStrictServerImplementation struct {
 	Client          *ent.Client
+	config          *config.Config
 	ComfyCIService  *dripservices_comfyci.ComfyCIService
 	RegistryService *dripservices.RegistryService
 	MixpanelService *mixpanel.ApiClient
@@ -32,11 +33,16 @@ func NewStrictServerImplementation(
 	discordService discord.DiscordService,
 	algolia algolia.AlgoliaService,
 	newRelicApp *newrelic.Application) *DripStrictServerImplementation {
+	var analytics *mixpanel.ApiClient
+	if config != nil && config.MixpanelToken != "" {
+		analytics = mixpanel.NewApiClient(config.MixpanelToken)
+	}
 	return &DripStrictServerImplementation{
 		Client:          client,
+		config:          config,
 		ComfyCIService:  dripservices_comfyci.NewComfyCIService(config),
 		RegistryService: dripservices.NewRegistryService(storageService, pubsubService, slackService, discordService, algolia, config, newRelicApp),
-		MixpanelService: mixpanel.NewApiClient("f919d1b9da9a57482453c72ef7b16d88"),
+		MixpanelService: analytics,
 		NewRelicApp:     newRelicApp,
 	}
 }

@@ -491,8 +491,6 @@ func (s *RegistryService) CreateNodeVersion(
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate signed url: %w", err)
 		}
-		log.Ctx(ctx).Info().Msgf("generated signed url: %v", signedUrl)
-
 		newNodeVersion := mapper.ApiCreateNodeVersionToDb(nodeID, nodeVersion, tx.Client())
 		newNodeVersion.SetStorageFile(storageFile)
 		createdNodeVersion, err := newNodeVersion.Save(ctx)
