@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"registry-backend/config"
 	"registry-backend/drip"
+	"registry-backend/ent"
 	"registry-backend/ent/schema"
 	authorization "registry-backend/server/middleware/authorization"
 	"testing"
@@ -21,6 +22,7 @@ func TestLocalNodeVersionPublication(t *testing.T) {
 	require.NoError(t, err)
 	const bucket = "packs"
 	impl := NewStrictServerImplementationWithMocks(client, &config.Config{
+		DripEnv:                "selfhosted",
 		CloudStorageBucketName: bucket,
 		NodePackBaseURL:        base,
 		NodePackStorageDir:     t.TempDir(),
@@ -123,4 +125,21 @@ func TestLocalNodeVersionPublication(t *testing.T) {
 	response, err = publish(ctx, request)
 	require.NoError(t, err)
 	require.IsType(t, drip.PublishNodeVersion400JSONResponse{}, response)
+
+	require.True(t, ent.IsNotFound(impl.RegistryService.UnlistSelfhostedVersion(ctx, client, "unknown", "2.0.0")))
+	require.NoError(t, impl.RegistryService.UnlistSelfhostedVersion(ctx, client, *node.Id, "2.0.0"))
+	assertCatalogLatest("1.0.0")
+	removed, err := impl.InstallNode(ctx, drip.InstallNodeRequestObject{
+		NodeId: *node.Id,
+		Params: drip.InstallNodeParams{Version: proto.String("2.0.0")},
+	})
+	require.NoError(t, err)
+	require.IsType(t, drip.InstallNode404JSONResponse{}, removed)
+
+	require.NoError(t, impl.RegistryService.UnlistSelfhostedNode(ctx, client, *node.Id))
+	catalog, err := impl.ListAllNodes(ctx, drip.ListAllNodesRequestObject{
+		Params: drip.ListAllNodesParams{IncludeBanned: proto.Bool(true)},
+	})
+	require.NoError(t, err)
+	require.Empty(t, *catalog.(drip.ListAllNodes200JSONResponse).Nodes)
 }

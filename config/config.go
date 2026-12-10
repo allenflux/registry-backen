@@ -19,6 +19,9 @@ type Config struct {
 	CloudStorageBucketName               string
 	NodePackBaseURL                      *url.URL
 	NodePackStorageDir                   string
+	AWSNodePackBucket                    string
+	RegistryAdminKey                     string
+	RegistryAdminPassword                string
 	MixpanelToken                        string
 	PubSubTopic                          string
 	NewRelicLicenseKey                   string

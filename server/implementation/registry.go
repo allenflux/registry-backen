@@ -619,6 +619,9 @@ func (s *DripStrictServerImplementation) DeleteNodeVersion(
 		log.Ctx(ctx).Error().Msgf("Failed to get node version w/ err: %v", err)
 		return drip.DeleteNodeVersion404JSONResponse{Message: proto.String("Node version not found")}, nil
 	}
+	if nodeVersion.NodeID != request.NodeId {
+		return drip.DeleteNodeVersion404JSONResponse{Message: proto.String("Node version not found")}, nil
+	}
 
 	err = s.RegistryService.DeleteNodeVersion(ctx, s.Client, nodeVersion.ID.String())
 	if err != nil {

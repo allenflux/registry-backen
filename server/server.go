@@ -1,14 +1,9 @@
 package server
 
 import (
-	monitoring "cloud.google.com/go/monitoring/apiv3/v2"
 	"context"
 	"fmt"
-	"github.com/labstack/echo/v4"
-	labstack_middleware "github.com/labstack/echo/v4/middleware"
-	"github.com/newrelic/go-agent/v3/integrations/nrecho-v4"
-	"github.com/newrelic/go-agent/v3/newrelic"
-	"github.com/rs/zerolog/log"
+	"net/http"
 	"registry-backend/config"
 	generated "registry-backend/drip"
 	"registry-backend/ent"
@@ -23,6 +18,13 @@ import (
 	"registry-backend/server/middleware/authentication"
 	drip_authorization "registry-backend/server/middleware/authorization"
 	"strings"
+
+	monitoring "cloud.google.com/go/monitoring/apiv3/v2"
+	"github.com/labstack/echo/v4"
+	labstack_middleware "github.com/labstack/echo/v4/middleware"
+	"github.com/newrelic/go-agent/v3/integrations/nrecho-v4"
+	"github.com/newrelic/go-agent/v3/newrelic"
+	"github.com/rs/zerolog/log"
 )
 
 type ServerDependencies struct {
@@ -151,6 +153,14 @@ func (s *Server) Start() error {
 	// Register routes
 	generated.RegisterHandlers(e, wrapped)
 
+	if s.Config.DripEnv == "selfhosted" {
+		admin, err := handler.NewSelfhostedAdminHandler(s.Config.RegistryAdminKey, s.Config.RegistryAdminPassword, s.Config.NodePackBaseURL, impl)
+		if err != nil {
+			return err
+		}
+		e.Pre(routeSelfhostedAdmin(admin))
+	}
+
 	// Define public routes
 	e.GET("/openapi", handler.SwaggerHandler)
 	e.GET("/health", s.HealthCheckHandler)
@@ -176,6 +186,18 @@ func (s *Server) Start() error {
 
 	// Start the server
 	return e.Start(":8080")
+}
+
+func routeSelfhostedAdmin(admin http.Handler) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if strings.HasPrefix(c.Request().URL.Path, handler.SelfhostedAdminPath+"/") {
+				admin.ServeHTTP(c.Response(), c.Request())
+				return nil
+			}
+			return next(c)
+		}
+	}
 }
 
 // HealthCheckHandler performs health checks on the critical dependencies

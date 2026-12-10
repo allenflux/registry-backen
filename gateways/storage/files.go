@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,7 +39,20 @@ func NewStorageService(cfg *config.Config) (StorageService, error) {
 		return &storageNoop{}, nil
 	}
 	if cfg.NodePackStorageDir != "" {
-		return newLocalStorage(cfg)
+		artifacts, err := newLocalStorage(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.AWSNodePackBucket != "" {
+			artifacts.objectStore, err = newS3NodeArtifactStore(context.Background(), cfg.AWSNodePackBucket)
+			if err != nil {
+				return nil, fmt.Errorf("configure S3 node artifact storage: %w", err)
+			}
+		}
+		return artifacts, nil
+	}
+	if cfg.AWSNodePackBucket != "" {
+		return nil, errors.New("NODE_PACK_STORAGE_DIR is required when AWS_NODE_PACK_BUCKET is set")
 	}
 
 	// Initialize GCP storage client

@@ -173,6 +173,9 @@ func (s *RegistryService) ListNodes(
 
 	// Initialize the query with relationships
 	query := client.Node.Query().WithPublisher()
+	if s.config != nil && s.config.DripEnv == "selfhosted" {
+		query.Where(node.StatusNEQ(schema.NodeStatusDeleted))
+	}
 
 	// Apply filters if provided
 	if filter != nil {
@@ -737,8 +740,11 @@ func (s *RegistryService) GetNodeVersion(ctx context.Context, client *ent.Client
 	defer tracing.TraceDefaultSegment(ctx, "RegistryService.GetNodeVersion")()
 
 	log.Ctx(ctx).Info().Msgf("getting node version %v", nodeVersionId)
-	return client.NodeVersion.
-		Get(ctx, uuid.MustParse(nodeVersionId))
+	id, err := uuid.Parse(nodeVersionId)
+	if err != nil {
+		return nil, err
+	}
+	return client.NodeVersion.Get(ctx, id)
 }
 
 func (s *RegistryService) UpdateNodeVersion(ctx context.Context, client *ent.Client, update *ent.NodeVersionUpdateOne) (*ent.NodeVersion, error) {
@@ -1114,7 +1120,7 @@ func (s *RegistryService) DeleteNode(ctx context.Context, client *ent.Client, no
 	defer tracing.TraceDefaultSegment(ctx, "RegistryService.DeleteNode")()
 
 	log.Ctx(ctx).Info().Msgf("deleting node: %v", nodeID)
-	db.WithTx(ctx, client, func(tx *ent.Tx) error {
+	err := db.WithTx(ctx, client, func(tx *ent.Tx) error {
 		nv, err := tx.Client().NodeVersion.Query().Where(nodeversion.NodeID(nodeID)).All(ctx)
 		if err != nil {
 			return fmt.Errorf("fail to fetch node version for algolia deletion: %w", err)
@@ -1135,15 +1141,22 @@ func (s *RegistryService) DeleteNode(ctx context.Context, client *ent.Client, no
 
 		return nil
 	})
-	return nil
+	if err == nil {
+		s.catalogRevision.Add(1)
+	}
+	return err
 }
 
 func (s *RegistryService) DeleteNodeVersion(ctx context.Context, client *ent.Client, nodeIDVersion string) error {
 	defer tracing.TraceDefaultSegment(ctx, "RegistryService.DeleteNodeVersion")()
 
 	log.Ctx(ctx).Info().Msgf("deleting node version: %v", nodeIDVersion)
-	db.WithTx(ctx, client, func(tx *ent.Tx) error {
-		nv, err := tx.Client().NodeVersion.Get(ctx, uuid.MustParse(nodeIDVersion))
+	id, err := uuid.Parse(nodeIDVersion)
+	if err != nil {
+		return err
+	}
+	err = db.WithTx(ctx, client, func(tx *ent.Tx) error {
+		nv, err := tx.Client().NodeVersion.Get(ctx, id)
 		if err != nil {
 			return fmt.Errorf("fail to fetch node version while deleting node version: %w", err)
 		}
@@ -1161,7 +1174,29 @@ func (s *RegistryService) DeleteNodeVersion(ctx context.Context, client *ent.Cli
 
 		return nil
 	})
-	return nil
+	if err == nil {
+		s.catalogRevision.Add(1)
+	}
+	return err
+}
+
+// UnlistSelfhostedNode keeps the package history and its immutable stored ZIPs.
+func (s *RegistryService) UnlistSelfhostedNode(ctx context.Context, client *ent.Client, nodeID string) error {
+	err := client.Node.UpdateOneID(nodeID).SetStatus(schema.NodeStatusDeleted).Exec(ctx)
+	if err == nil {
+		s.catalogRevision.Add(1)
+	}
+	return err
+}
+
+// UnlistSelfhostedVersion also accepts reserved versions which are not visible
+// to the public version query. Version numbers are unique within a package.
+func (s *RegistryService) UnlistSelfhostedVersion(ctx context.Context, client *ent.Client, nodeID, version string) error {
+	nv, err := client.NodeVersion.Query().Where(nodeversion.NodeIDEQ(nodeID), nodeversion.VersionEQ(version)).OnlyID(ctx)
+	if err != nil {
+		return err
+	}
+	return s.DeleteNodeVersion(ctx, client, nv.String())
 }
 
 type errorPermission string
@@ -1287,6 +1322,9 @@ func (s *RegistryService) AssertNodeBanned(ctx context.Context, client *ent.Clie
 	}
 	if node.Status == schema.NodeStatusBanned {
 		return newErrorPermission("node '%s' is currently banned", nodeID)
+	}
+	if s.config != nil && s.config.DripEnv == "selfhosted" && node.Status == schema.NodeStatusDeleted {
+		return newErrorPermission("node '%s' is not listed", nodeID)
 	}
 	return nil
 }
@@ -1450,6 +1488,7 @@ func (s *RegistryService) decorateNodeQueryWithLatestVersion(q *ent.NodeQuery) *
 	return q.WithVersions(func(q *ent.NodeVersionQuery) {
 		if s.config != nil && s.config.NodePackStorageDir != "" {
 			s.publishedVersions(q).WithStorageFile()
+			q.Where(nodeversion.StatusNEQ(schema.NodeVersionStatusDeleted))
 			q.Modify(func(outer *sql.Selector) {
 				versions := sql.Table(nodeversion.Table).As("published_versions")
 				latest := sql.Dialect(outer.Dialect()).Select(sql.Max(versions.C(nodeversion.FieldCreateTime))).
@@ -1457,6 +1496,7 @@ func (s *RegistryService) decorateNodeQueryWithLatestVersion(q *ent.NodeQuery) *
 					Where(sql.And(
 						sql.ColumnsEQ(versions.C(nodeversion.FieldNodeID), outer.C(nodeversion.FieldNodeID)),
 						sql.NEQ(versions.C(nodeversion.FieldStatusReason), awaitingLocalNodeUpload),
+						sql.NEQ(versions.C(nodeversion.FieldStatus), schema.NodeVersionStatusDeleted),
 					))
 				outer.Where(sql.P(func(b *sql.Builder) {
 					b.Ident(outer.C(nodeversion.FieldCreateTime)).WriteOp(sql.OpEQ).Wrap(func(b *sql.Builder) {
