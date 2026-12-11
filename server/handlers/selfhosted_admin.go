@@ -18,6 +18,7 @@ import (
 	"registry-backend/ent/schema"
 	"registry-backend/mapper"
 	"registry-backend/server/implementation"
+	drip_services "registry-backend/services/registry"
 	"strings"
 	"sync"
 	"time"
@@ -305,8 +306,11 @@ func (a *selfhostedAdmin) publishVersion(c echo.Context) error {
 	if err != nil && !ent.IsNotFound(err) {
 		return err
 	}
-	if node != nil && (node.PublisherID != publisherID || node.Status != schema.NodeStatusActive) {
-		return echo.NewHTTPError(http.StatusConflict, "Package is inactive or belongs to another publisher")
+	if node != nil {
+		canRestore := node.Status == schema.NodeStatusDeleted && a.impl.RegistryService.SupportsLocalRestore()
+		if node.PublisherID != publisherID || (node.Status != schema.NodeStatusActive && !canRestore) {
+			return echo.NewHTTPError(http.StatusConflict, "Package is inactive or belongs to another publisher")
+		}
 	}
 	response, err := a.impl.PublishNodeVersion(ctx, drip.PublishNodeVersionRequestObject{
 		PublisherId: publisherID,
@@ -324,6 +328,9 @@ func (a *selfhostedAdmin) publishVersion(c echo.Context) error {
 
 func (a *selfhostedAdmin) deleteNode(c echo.Context) error {
 	err := a.impl.RegistryService.UnlistSelfhostedNode(c.Request().Context(), a.impl.Client, c.Param("nodeId"))
+	if drip_services.IsPermissionError(err) {
+		return echo.NewHTTPError(http.StatusConflict, "Banned packages cannot be removed for republication")
+	}
 	if ent.IsNotFound(err) {
 		return echo.NewHTTPError(http.StatusNotFound, "Package not found")
 	}

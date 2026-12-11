@@ -82,10 +82,11 @@ func (m *AuthorizationManager) AuthorizationMiddleware() drip.StrictMiddlewareFu
 				func(req interface{}) (publisherID string) {
 					return req.(drip.PublishNodeVersionRequestObject).PublisherId
 				}),
-			m.assertNodeBanned(
+			m.assertNodeAllowed(
 				func(req interface{}) (nodeid string) {
 					return req.(drip.PublishNodeVersionRequestObject).NodeId
 				},
+				m.Assertor.AssertNodePublishable,
 			),
 			m.assertNodeBelongsToPublisher(
 				func(req interface{}) (publisherID string) {

@@ -31,6 +31,8 @@ services:
       DB_CONNECTION_STRING: "host=postgres port=5432 user=registry dbname=registry password=${REGISTRY_DB_PASSWORD:?Set REGISTRY_DB_PASSWORD} sslmode=disable"
       CLOUD_STORAGE_BUCKET_NAME: registry
       NODE_PACK_STORAGE_DIR: /var/lib/registry/artifacts
+      NODE_PACK_MIRROR_DIR: /var/lib/registry/backup
+      NODE_PACK_CACHE_MAX_GIB: "${NODE_PACK_CACHE_MAX_GIB:-10}"
       AWS_NODE_PACK_BUCKET: "${AWS_NODE_PACK_BUCKET:-}"
       AWS_REGION: "${AWS_REGION:-}"
       AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:-}"
@@ -43,6 +45,7 @@ services:
       - "${REGISTRY_BIND_ADDRESS:-127.0.0.1}:${REGISTRY_HTTP_PORT:-18082}:8080"
     volumes:
       - node-artifacts:/var/lib/registry/artifacts
+      - ${REGISTRY_LOCAL_BACKUP_PATH:-node-backups}:/var/lib/registry/backup
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
       start_period: 15s
@@ -53,3 +56,4 @@ services:
 volumes:
   postgres-data:
   node-artifacts:
+  node-backups:

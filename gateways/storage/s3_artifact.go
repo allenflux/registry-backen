@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"time"
@@ -27,6 +28,7 @@ const (
 type nodeArtifactObjectStore interface {
 	Put(ctx context.Context, object, archivePath, digest string) error
 	Head(ctx context.Context, object string) (storedNodeArtifact, error)
+	Open(ctx context.Context, object string) (io.ReadCloser, error)
 	DownloadURL(ctx context.Context, object string) (string, error)
 }
 
@@ -139,6 +141,17 @@ func (s *s3NodeArtifactStore) DownloadURL(ctx context.Context, object string) (s
 		return "", fmt.Errorf("presign S3 node archive download: %w", err)
 	}
 	return request.URL, nil
+}
+
+func (s *s3NodeArtifactStore) Open(ctx context.Context, object string) (io.ReadCloser, error) {
+	result, err := s.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(object),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open S3 node archive: %w", err)
+	}
+	return result.Body, nil
 }
 
 func s3ErrorCode(err error) string {

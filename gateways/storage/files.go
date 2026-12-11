@@ -48,6 +48,11 @@ func NewStorageService(cfg *config.Config) (StorageService, error) {
 			if err != nil {
 				return nil, fmt.Errorf("configure S3 node artifact storage: %w", err)
 			}
+			if artifacts.cache != nil {
+				if err := artifacts.cache.trim(0); err != nil {
+					log.Warn().Err(err).Msg("Could not trim local node artifact cache")
+				}
+			}
 		}
 		return artifacts, nil
 	}

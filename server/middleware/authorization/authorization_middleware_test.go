@@ -31,6 +31,10 @@ func (m mockAlwayErrorAssertor) AssertNodeBanned(ctx context.Context, client *en
 	return errors.New("assertion failed")
 }
 
+func (m mockAlwayErrorAssertor) AssertNodePublishable(ctx context.Context, client *ent.Client, nodeID string) error {
+	return errors.New("assertion failed")
+}
+
 // AssertNodeBelongsToPublisher implements Assertor.
 func (m mockAlwayErrorAssertor) AssertNodeBelongsToPublisher(ctx context.Context, client *ent.Client, publisherID string, nodeID string) error {
 	return errors.New("assertion failed")

@@ -42,7 +42,7 @@ func TestLocalArtifactPublication(t *testing.T) {
 			return errors.New("database unavailable")
 		}
 		return nil
-	})
+	}, nil, nil)
 	downloadURL := base.String() + "/" + object
 	request := func(method, uri, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, uri, strings.NewReader(body))

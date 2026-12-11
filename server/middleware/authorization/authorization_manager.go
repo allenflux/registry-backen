@@ -31,6 +31,7 @@ type Assertor interface {
 	AssertNodeBelongsToPublisher(ctx context.Context, client *ent.Client, publisherID string, nodeID string) error
 	AssertAccessTokenBelongsToPublisher(ctx context.Context, client *ent.Client, publisherID string, tokenId uuid.UUID) error
 	AssertNodeBanned(ctx context.Context, client *ent.Client, nodeID string) error
+	AssertNodePublishable(ctx context.Context, client *ent.Client, nodeID string) error
 }
 
 // AuthorizationManager manages authorization-related tasks
@@ -122,6 +123,11 @@ func (m *AuthorizationManager) assertPublisherPermission(
 
 // assertNodeBanned checks if the node is banned
 func (m *AuthorizationManager) assertNodeBanned(extractor func(req interface{}) string) drip.StrictMiddlewareFunc {
+	return m.assertNodeAllowed(extractor, m.Assertor.AssertNodeBanned)
+}
+
+func (m *AuthorizationManager) assertNodeAllowed(extractor func(req interface{}) string,
+	check func(context.Context, *ent.Client, string) error) drip.StrictMiddlewareFunc {
 	return func(f strictecho.StrictEchoHandlerFunc, operationID string) strictecho.StrictEchoHandlerFunc {
 		return func(c echo.Context, request interface{}) (response interface{}, err error) {
 			ctx := c.Request().Context()
@@ -130,7 +136,7 @@ func (m *AuthorizationManager) assertNodeBanned(extractor func(req interface{}) 
 				defer segment.End()
 			}
 			nodeID := extractor(request)
-			err = m.Assertor.AssertNodeBanned(ctx, m.EntClient, nodeID)
+			err = check(ctx, m.EntClient, nodeID)
 			switch {
 			case drip_services.IsPermissionError(err):
 				log.Ctx(ctx).Error().Msgf("Node %s banned", nodeID)

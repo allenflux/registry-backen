@@ -84,6 +84,10 @@ func main() {
 	if nodePackBaseURL != nil && os.Getenv("CLOUD_STORAGE_BUCKET_NAME") == "" {
 		log.Fatal().Msg("CLOUD_STORAGE_BUCKET_NAME is required when NODE_PACK_BASE_URL is set")
 	}
+	nodePackCacheMaxBytes, err := config.ParseNodePackCacheMaxGiB(os.Getenv("NODE_PACK_CACHE_MAX_GIB"))
+	if err != nil {
+		log.Fatal().Err(err).Msg("Invalid node pack cache configuration")
+	}
 	appConfig := config.Config{
 		ProjectID:                            os.Getenv("PROJECT_ID"),
 		DripEnv:                              dripEnv,
@@ -98,6 +102,8 @@ func main() {
 		CloudStorageBucketName:               os.Getenv("CLOUD_STORAGE_BUCKET_NAME"),
 		NodePackBaseURL:                      nodePackBaseURL,
 		NodePackStorageDir:                   os.Getenv("NODE_PACK_STORAGE_DIR"),
+		NodePackMirrorDir:                    os.Getenv("NODE_PACK_MIRROR_DIR"),
+		NodePackCacheMaxBytes:                nodePackCacheMaxBytes,
 		AWSNodePackBucket:                    os.Getenv("AWS_NODE_PACK_BUCKET"),
 		RegistryAdminKey:                     os.Getenv("REGISTRY_ADMIN_KEY"),
 		RegistryAdminPassword:                os.Getenv("REGISTRY_ADMIN_PASSWORD"),

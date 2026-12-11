@@ -503,6 +503,22 @@ func (s *DripStrictServerImplementation) PublishNodeVersion(
 
 	// Check if node exists, create if not
 	node, err := s.RegistryService.GetNode(ctx, s.Client, request.NodeId)
+	if err == nil && node.Status == schema.NodeStatusDeleted && s.RegistryService.SupportsLocalRestore() {
+		if node.PublisherID != request.PublisherId {
+			return drip.PublishNodeVersion400JSONResponse{Message: "Package belongs to another publisher"}, nil
+		}
+		reservation, err := s.RegistryService.ReserveLocalRestore(ctx, s.Client, node, &request.Body.NodeVersion)
+		if errors.Is(err, drip_services.ErrLocalRestoreVersionUnavailable) {
+			return drip.PublishNodeVersion400JSONResponse{Message: err.Error()}, nil
+		}
+		if err != nil {
+			return drip.PublishNodeVersion400JSONResponse{Message: "Failed to reserve restore upload"}, err
+		}
+		return drip.PublishNodeVersion201JSONResponse{
+			NodeVersion: s.apiNodeVersion(reservation.NodeVersion),
+			SignedUrl:   &reservation.SignedUrl,
+		}, nil
+	}
 	if err != nil && !ent.IsNotFound(err) {
 		// Case #1: Internal server error when getting node
 		log.Ctx(ctx).Error().Msgf("Failed to get node w/ err: %v", err)

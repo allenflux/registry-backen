@@ -18,6 +18,8 @@ Registry 的 API 和 ZIP 存储可以使用不同域名。将 `NODE_PACK_BASE_UR
 2. **发布。** 从密钥管理系统提供环境变量 `COMFY_REGISTRY_TOKEN`，执行 `python3 scripts/node_pack.py publish <节点.zip> --registry https://registry.example.com`。先向 Registry 登记版本，再向签名地址上传该 ZIP。自托管后端校验结构、解压大小及 `pyproject.toml` 中的节点名、版本、发布者，校验通过后才保存原包并开放该版本的安装查询。Registry 的签名 PUT 和制品 HEAD 响应头 `X-Checksum-Sha256` 提供服务端计算的摘要。核对下载摘要后，将版本和摘要交给镜像构建。
 3. **安装。** 在配套 ComfyUI 仓库的 Docker 构建中设置 `COMFY_REGISTRY_URL` 为私有 API 根地址，`COMFY_NODE_PACKS` 为以空格分隔的 `包名@版本#ZIP的SHA256`。镜像内的 Manager 会执行 `comfy node install`，核对摘要并跳过节点依赖安装。ComfyUI 启动后按原机制扫描 `custom_nodes/`。此阶段在镜像构建时完成安装。
 
+自托管后台删除整个节点包时会下架该包并保留版本历史和 ZIP。管理员或原发布者可使用同一包名重新发布，包会在 ZIP 校验通过后恢复。恢复已有版本时上传与原制品 SHA-256 一致的 ZIP。内容有改动时使用新版本号。
+
 **可运行的 Rust 示例。** [CRC-32C 节点](examples/crc32c) 通过 Python 标准库加载包内原生库。安装 Rust 和 Python 3.11+ 后，以下命令会编译本机架构的库、检查已知输入、生成 ZIP 和摘要。在自己的 Registry 发布示例前，先将 `examples/crc32c/node/pyproject.toml` 中的发布者和源码地址改为实际值。
 
 ```sh
@@ -64,7 +66,13 @@ ssh -N -L 18082:127.0.0.1:18082 vps
 
 在现有 `.env` 中按 [.env.example](.env.example) 添加 `AWS_NODE_PACK_BUCKET` 和 `AWS_REGION`，分别填入专用于此 Registry 的私有 S3 桶名称和桶所在区域。保留部署现有的 `REGISTRY_DB_PASSWORD` 和 `REGISTRY_JWT_SECRET`。使用访问密钥时，在 VPS 的 `.env` 填入 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY`。如果使用临时凭据，同时填入 `AWS_SESSION_TOKEN`。将 VPS 的 `.env` 权限设为 `600`。Registry 也支持 AWS SDK 默认凭据链加载的角色凭据。S3 桶保持启用阻止公开访问。AWS 身份需要该桶的 `s3:ListBucket` 权限，以及该桶对象的 `s3:GetObject` 和 `s3:PutObject` 权限。详见 [AWS SDK 凭据配置](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-gosdk.html)和 [S3 HeadObject 权限](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)。
 
-使用源码部署时，执行 `docker compose -f docker-compose.vps.yml up --build -d --wait`。使用预构建镜像时，先准备新版后端镜像和 Compose 文件，将 `REGISTRY_IMAGE` 指向新版镜像，再执行 `docker compose -f docker-compose.vps.yml up -d --no-build --no-deps registry`。新上传仍通过 Registry 的签名 PUT 校验，校验通过后保存至 S3。旧版本继续从 `node-artifacts` 卷读取，该卷也用于暂存上传。安装链接继续指向 Registry 的 `/artifacts/`。S3 制品的 GET 会跳转到短时签名的下载地址，客户端需要能访问 S3。Registry 的 HEAD 返回 ZIP 长度和摘要，S3 下载响应的 `x-amz-meta-sha256` 也包含该摘要。
+使用源码部署时，执行 `docker compose -f docker-compose.vps.yml up --build -d --wait`。使用预构建镜像时，先准备新版后端镜像和 Compose 文件，将 `REGISTRY_IMAGE` 指向新版镜像，再执行 `docker compose -f docker-compose.vps.yml up -d --no-build --no-deps registry`。
+
+ZIP 经 Registry 校验并保存在私有 S3 桶后开放安装，同时尝试写入本地热缓存。下载先读原有本地制品和热缓存，只有本地未命中才访问 S3。S3 临时不可用时，本地命中的 ZIP 仍可下载。已有 S3 制品在首次成功下载和校验后进入热缓存。未命中的 HEAD 请求只查询 S3 元数据。
+
+热缓存默认使用持久化的 `node-backups` 卷。在 VPS 的 `.env` 设置 `REGISTRY_LOCAL_BACKUP_PATH=/mnt/registry-backups` 可改用已有磁盘上的可写目录。容量由 `NODE_PACK_CACHE_MAX_GIB` 设置，填写 GiB 正整数，默认 `10`。上限统计已缓存的 ZIP 和校验文件。缓存满时清理最久未访问的副本，S3 上的制品和原有 `node-artifacts` 卷继续保存。超过缓存上限的单个 ZIP 直接通过 S3 交付。
+
+自定义 Compose 或直接运行后端时，可用 `NODE_PACK_MIRROR_DIR` 指定单独的缓存目录。留空时使用 `NODE_PACK_STORAGE_DIR/.s3-cache`。上传暂存文件需要额外磁盘空间。
 
 ## Local Development
 

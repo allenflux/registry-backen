@@ -19,7 +19,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -v -o /go/bin/app
 
 # Use a small base image to create a minimal final image.
 FROM alpine:latest
-RUN apk --no-cache add ca-certificates
+RUN apk --no-cache add ca-certificates \
+    && mkdir -p /var/lib/registry/backup \
+    && chown 10001:10001 /var/lib/registry/backup
 
 # Copy the pre-built binary file from the previous stage.
 COPY --from=builder /go/bin/app /go/bin/app

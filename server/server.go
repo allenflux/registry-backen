@@ -18,6 +18,7 @@ import (
 	"registry-backend/server/middleware/authentication"
 	drip_authorization "registry-backend/server/middleware/authorization"
 	"strings"
+	"time"
 
 	monitoring "cloud.google.com/go/monitoring/apiv3/v2"
 	"github.com/labstack/echo/v4"
@@ -171,6 +172,14 @@ func (s *Server) Start() error {
 			log.Error().Err(err).Str("artifact", object).Msg("Failed to publish validated node ZIP")
 		}
 		return err
+	}, func(ctx context.Context, object string, deletedAt time.Time) error {
+		err := impl.RegistryService.CompleteLocalNodeRestore(ctx, s.Client, object, deletedAt)
+		if err != nil {
+			log.Error().Err(err).Str("artifact", object).Msg("Failed to restore validated node ZIP")
+		}
+		return err
+	}, func(ctx context.Context, object string, deletedAt time.Time) error {
+		return impl.RegistryService.AllowNewLocalRestoreZIP(ctx, s.Client, object, deletedAt)
 	})
 	if artifacts != nil {
 		e.Pre(func(next echo.HandlerFunc) echo.HandlerFunc {

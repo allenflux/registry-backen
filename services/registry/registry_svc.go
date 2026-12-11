@@ -1182,7 +1182,17 @@ func (s *RegistryService) DeleteNodeVersion(ctx context.Context, client *ent.Cli
 
 // UnlistSelfhostedNode keeps the package history and its immutable stored ZIPs.
 func (s *RegistryService) UnlistSelfhostedNode(ctx context.Context, client *ent.Client, nodeID string) error {
-	err := client.Node.UpdateOneID(nodeID).SetStatus(schema.NodeStatusDeleted).Exec(ctx)
+	err := client.Node.UpdateOneID(nodeID).Where(node.StatusNEQ(schema.NodeStatusBanned)).
+		SetStatus(schema.NodeStatusDeleted).Exec(ctx)
+	if ent.IsNotFound(err) {
+		banned, lookupErr := client.Node.Query().Where(node.IDEQ(nodeID), node.StatusEQ(schema.NodeStatusBanned)).Exist(ctx)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if banned {
+			return newErrorPermission("banned packages cannot be removed for republication")
+		}
+	}
 	if err == nil {
 		s.catalogRevision.Add(1)
 	}
@@ -1311,6 +1321,14 @@ func (s *RegistryService) BanNode(ctx context.Context, client *ent.Client, publi
 }
 
 func (s *RegistryService) AssertNodeBanned(ctx context.Context, client *ent.Client, nodeID string) error {
+	return s.assertNodeAllowed(ctx, client, nodeID, false)
+}
+
+func (s *RegistryService) AssertNodePublishable(ctx context.Context, client *ent.Client, nodeID string) error {
+	return s.assertNodeAllowed(ctx, client, nodeID, s.SupportsLocalRestore())
+}
+
+func (s *RegistryService) assertNodeAllowed(ctx context.Context, client *ent.Client, nodeID string, allowRestore bool) error {
 	defer tracing.TraceDefaultSegment(ctx, "RegistryService.AssertNodeBanned")()
 
 	node, err := client.Node.Get(ctx, nodeID)
@@ -1323,7 +1341,7 @@ func (s *RegistryService) AssertNodeBanned(ctx context.Context, client *ent.Clie
 	if node.Status == schema.NodeStatusBanned {
 		return newErrorPermission("node '%s' is currently banned", nodeID)
 	}
-	if s.config != nil && s.config.DripEnv == "selfhosted" && node.Status == schema.NodeStatusDeleted {
+	if !allowRestore && s.config != nil && s.config.DripEnv == "selfhosted" && node.Status == schema.NodeStatusDeleted {
 		return newErrorPermission("node '%s' is not listed", nodeID)
 	}
 	return nil

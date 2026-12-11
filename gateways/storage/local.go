@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,33 +27,50 @@ import (
 const (
 	LocalArtifactPath = "/artifacts"
 	uploadLifetime    = 15 * time.Minute
+	artifactWarmupTTL = 45 * time.Second
 	maxArtifactBytes  = 512 << 20
 	checksumHeader    = "X-Checksum-Sha256"
 )
 
 type localStorage struct {
-	dir, bucket string
-	baseURL     *url.URL
-	key         []byte
-	objectStore nodeArtifactObjectStore
-	onPublish   func(context.Context, string) error
+	dir, bucket     string
+	mirrorDir       string
+	baseURL         *url.URL
+	key             []byte
+	objectStore     nodeArtifactObjectStore
+	cache           *artifactCache
+	onPublish       func(context.Context, string) error
+	onRestore       func(context.Context, string, time.Time) error
+	onCreateRestore func(context.Context, string, time.Time) error
+	warming         *sync.Map
 }
 
 type invalidNodeZIP struct{ error }
 
-var errArtifactTooLarge = errors.New("node archive exceeds the size limit")
+var (
+	errArtifactTooLarge = errors.New("node archive exceeds the size limit")
+	errArtifactChecksum = errors.New("S3 node archive does not match its recorded length or SHA-256")
+	// ErrRestoreConflict indicates that a signed restore can no longer change the package.
+	ErrRestoreConflict = errors.New("package changed after this restore was requested; register the upload again")
+	// ErrRestoreOriginalMissing indicates that previously published bytes cannot be recovered.
+	ErrRestoreOriginalMissing = errors.New("original ZIP is unavailable; publish a new version")
+)
 
 var _ StorageService = (*localStorage)(nil)
 var _ http.Handler = (*localStorage)(nil)
 
 // LocalArtifactHandler receives and serves self-hosted ZIPs, finalizing the release after validation.
-func LocalArtifactHandler(files StorageService, onPublish func(context.Context, string) error) http.Handler {
+func LocalArtifactHandler(files StorageService, onPublish func(context.Context, string) error,
+	onRestore, onCreateRestore func(context.Context, string, time.Time) error,
+) http.Handler {
 	local, ok := files.(*localStorage)
 	if !ok {
 		return nil
 	}
 	configured := *local
 	configured.onPublish = onPublish
+	configured.onRestore = onRestore
+	configured.onCreateRestore = onCreateRestore
 	return &configured
 }
 
@@ -67,13 +85,41 @@ func newLocalStorage(cfg *config.Config) (*localStorage, error) {
 	if len(cfg.JWTSecret) < 32 {
 		return nil, errors.New("JWT_SECRET must be at least 32 characters for local storage")
 	}
-	if err := os.MkdirAll(cfg.NodePackStorageDir, 0750); err != nil {
+	dir := filepath.Clean(cfg.NodePackStorageDir)
+	if err := os.MkdirAll(dir, 0750); err != nil {
 		return nil, fmt.Errorf("create local artifact directory: %w", err)
+	}
+	mirrorDir := cfg.NodePackMirrorDir
+	if mirrorDir == "" || filepath.Clean(mirrorDir) == dir {
+		mirrorDir = filepath.Join(dir, ".s3-cache")
+	} else {
+		mirrorDir = filepath.Clean(mirrorDir)
+	}
+	cacheLimit := cfg.NodePackCacheMaxBytes
+	if cacheLimit == 0 {
+		cacheLimit = config.DefaultNodePackCacheMaxBytes
+	}
+	var cache *artifactCache
+	if err := os.MkdirAll(mirrorDir, 0750); err != nil {
+		log.Warn().Err(err).Msg("Could not create local node artifact cache")
+	} else {
+		primary, primaryErr := os.Stat(dir)
+		mirror, mirrorErr := os.Stat(mirrorDir)
+		if primaryErr == nil && mirrorErr == nil && !os.SameFile(primary, mirror) {
+			var err error
+			cache, err = newArtifactCache(mirrorDir, cacheLimit)
+			if err != nil {
+				log.Warn().Err(err).Msg("Could not prepare local node artifact cache")
+			}
+		}
 	}
 	// Give signing a distinct key from the existing admin token use of JWT_SECRET.
 	key := hmac.New(sha256.New, []byte(cfg.JWTSecret))
 	key.Write([]byte("registry-local-artifact-v1"))
-	return &localStorage{dir: cfg.NodePackStorageDir, bucket: cfg.CloudStorageBucketName, baseURL: base, key: key.Sum(nil)}, nil
+	return &localStorage{
+		dir: dir, mirrorDir: mirrorDir, bucket: cfg.CloudStorageBucketName,
+		baseURL: base, key: key.Sum(nil), warming: &sync.Map{}, cache: cache,
+	}, nil
 }
 
 func (s *localStorage) path(bucket, object string) (string, error) {
@@ -92,19 +138,34 @@ func (s *localStorage) objectURL(object string) *url.URL {
 	return s.baseURL.JoinPath(u.EscapedPath())
 }
 
-func (s *localStorage) sign(object, expires string) []byte {
+func (s *localStorage) sign(object, expires, restore string) []byte {
 	mac := hmac.New(sha256.New, s.key)
 	fmt.Fprintf(mac, "%s\n%s\n%s", http.MethodPut, expires, object)
+	if restore != "" {
+		fmt.Fprintf(mac, "\nrestore:%s", restore)
+	}
 	return mac.Sum(nil)
 }
 
 func (s *localStorage) GenerateSignedURL(bucket, object string) (string, error) {
+	return s.signedUploadURL(bucket, object, "")
+}
+
+func (s *localStorage) GenerateRestoreSignedURL(bucket, object string, deletedAt time.Time) (string, error) {
+	return s.signedUploadURL(bucket, object, strconv.FormatInt(deletedAt.UnixNano(), 10))
+}
+
+func (s *localStorage) signedUploadURL(bucket, object, restore string) (string, error) {
 	if _, err := s.path(bucket, object); err != nil {
 		return "", err
 	}
 	expires := strconv.FormatInt(time.Now().Add(uploadLifetime).Unix(), 10)
 	u := s.objectURL(object)
-	u.RawQuery = url.Values{"expires": {expires}, "signature": {hex.EncodeToString(s.sign(object, expires))}}.Encode()
+	query := url.Values{"expires": {expires}, "signature": {hex.EncodeToString(s.sign(object, expires, restore))}}
+	if restore != "" {
+		query.Set("restore", restore)
+	}
+	u.RawQuery = query.Encode()
 	return u.String(), nil
 }
 
@@ -118,7 +179,7 @@ func (s *localStorage) UploadFile(ctx context.Context, bucket, object, source st
 		return "", err
 	}
 	defer file.Close()
-	if _, err := s.writeArtifact(ctx, target, object, file, false); err != nil {
+	if _, err := s.writeArtifact(ctx, target, object, file, false, nil); err != nil {
 		return "", err
 	}
 	return s.objectURL(object).String(), nil
@@ -129,20 +190,46 @@ func (s *localStorage) GetFileUrl(ctx context.Context, bucket, object string) (s
 	if err != nil {
 		return "", err
 	}
-	info, err := os.Stat(path)
-	if err == nil && info.Mode().IsRegular() {
+	found, err := s.findLocalArtifact(path, object)
+	if found != "" {
 		return s.objectURL(object).String(), nil
 	}
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
 	if s.objectStore == nil {
+		if err != nil {
+			return "", err
+		}
 		return "", fs.ErrNotExist
 	}
 	if _, err := s.objectStore.Head(ctx, object); err != nil {
 		return "", err
 	}
 	return s.objectURL(object).String(), nil
+}
+
+func (s *localStorage) localArtifactPaths(path, object string) []string {
+	mirrorPath := filepath.Join(s.mirrorDir, filepath.FromSlash(object))
+	if mirrorPath == path {
+		return []string{path}
+	}
+	return []string{path, mirrorPath}
+}
+
+func (s *localStorage) findLocalArtifact(path, object string) (string, error) {
+	return findLocalArtifact(s.localArtifactPaths(path, object)...)
+}
+
+func findLocalArtifact(paths ...string) (string, error) {
+	var diskErr error
+	for _, candidate := range paths {
+		info, err := os.Stat(candidate)
+		if err == nil && info.Mode().IsRegular() {
+			return candidate, nil
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			diskErr = err
+		}
+	}
+	return "", diskErr
 }
 
 func (s *localStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -169,36 +256,71 @@ func (s *localStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *localStorage) serveArtifact(w http.ResponseWriter, r *http.Request, object, path string) {
+	var diskErr error
+	for _, candidate := range s.localArtifactPaths(path, object) {
+		var cache *artifactCache
+		if candidate != path {
+			cache = s.cache
+		}
+		served, err := serveDiskArtifact(w, r, candidate, cache)
+		if served {
+			return
+		}
+		if err != nil {
+			diskErr = err
+		}
+	}
+	if diskErr != nil {
+		log.Ctx(r.Context()).Warn().Err(diskErr).Str("artifact", object).Msg("Could not read local node archive")
+		if s.objectStore == nil {
+			http.Error(w, "could not read local node archive", http.StatusInternalServerError)
+			return
+		}
+	}
+	s.serveStoredArtifact(w, r, object)
+}
+
+func openDiskArtifact(path string, cache *artifactCache) (*os.File, fs.FileInfo, string, error) {
+	if cache != nil {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+	}
 	file, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		s.serveStoredArtifact(w, r, object)
-		return
+		return nil, nil, "", nil
 	}
 	if err != nil {
-		http.NotFound(w, r)
-		return
+		return nil, nil, "", err
 	}
-	defer file.Close()
 	info, err := file.Stat()
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	if !info.Mode().IsRegular() {
-		s.serveStoredArtifact(w, r, object)
-		return
+	if err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil, nil, "", err
 	}
 	digest, err := readArtifactChecksum(path)
 	if err != nil {
-		http.Error(w, "could not read node archive checksum", http.StatusInternalServerError)
-		return
+		file.Close()
+		return nil, nil, "", err
 	}
+	if cache != nil {
+		cache.touch(path)
+	}
+	return file, info, digest, nil
+}
+
+func serveDiskArtifact(w http.ResponseWriter, r *http.Request, path string, cache *artifactCache) (bool, error) {
+	file, info, digest, err := openDiskArtifact(path, cache)
+	if file == nil {
+		return false, err
+	}
+	defer file.Close()
 	if digest != "" {
 		w.Header().Set(checksumHeader, digest)
 	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, "node.zip", info.ModTime(), file)
+	return true, nil
 }
 
 func (s *localStorage) serveStoredArtifact(w http.ResponseWriter, r *http.Request, object string) {
@@ -219,6 +341,17 @@ func (s *localStorage) serveStoredArtifact(w http.ResponseWriter, r *http.Reques
 	}
 
 	if r.Method == http.MethodGet {
+		mirrorPath := filepath.Join(s.mirrorDir, filepath.FromSlash(object))
+		if err := s.warmArtifact(ctx, object, mirrorPath, artifact); errors.Is(err, errArtifactChecksum) {
+			log.Ctx(ctx).Error().Err(err).Str("artifact", object).Msg("S3 node archive failed integrity verification")
+			http.Error(w, "node archive failed integrity verification", http.StatusBadGateway)
+			return
+		} else if err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("artifact", object).Msg("Could not fill the local ZIP mirror")
+		} else if served, _ := serveDiskArtifact(w, r, mirrorPath, s.cache); served {
+			return
+		}
+
 		location, err := s.objectStore.DownloadURL(ctx, object)
 		if err != nil {
 			log.Ctx(ctx).Error().Err(err).Str("artifact", object).Msg("Could not sign node archive download")
@@ -245,11 +378,21 @@ func (s *localStorage) serveStoredArtifact(w http.ResponseWriter, r *http.Reques
 func (s *localStorage) put(w http.ResponseWriter, r *http.Request, object, path string) {
 	query := r.URL.Query()
 	expires := query.Get("expires")
+	restore := query.Get("restore")
 	expiry, err := strconv.ParseInt(expires, 10, 64)
 	sig, sigErr := hex.DecodeString(query.Get("signature"))
-	if err != nil || expiry <= time.Now().Unix() || sigErr != nil || !hmac.Equal(sig, s.sign(object, expires)) {
+	if err != nil || expiry <= time.Now().Unix() || sigErr != nil || !hmac.Equal(sig, s.sign(object, expires, restore)) {
 		http.Error(w, "invalid upload signature", http.StatusForbidden)
 		return
+	}
+	var deletedAt time.Time
+	if restore != "" {
+		value, err := strconv.ParseInt(restore, 10, 64)
+		if err != nil || s.onRestore == nil {
+			http.Error(w, "invalid restore upload", http.StatusForbidden)
+			return
+		}
+		deletedAt = time.Unix(0, value)
 	}
 	if r.Header.Get("Content-Type") != "application/zip" {
 		http.Error(w, "expected application/zip", http.StatusUnsupportedMediaType)
@@ -261,13 +404,24 @@ func (s *localStorage) put(w http.ResponseWriter, r *http.Request, object, path 
 	}
 	body := http.MaxBytesReader(w, r.Body, maxArtifactBytes)
 	defer body.Close()
-	digest, err := s.writeArtifact(r.Context(), path, object, body, true)
+	var beforeCreate func() error
+	if restore != "" {
+		beforeCreate = func() error {
+			if s.onCreateRestore == nil {
+				return ErrRestoreConflict
+			}
+			return s.onCreateRestore(r.Context(), object, deletedAt)
+		}
+	}
+	digest, err := s.writeArtifact(r.Context(), path, object, body, true, beforeCreate)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		var invalid invalidNodeZIP
 		switch {
 		case errors.As(err, &tooLarge) || errors.Is(err, errArtifactTooLarge):
 			http.Error(w, errArtifactTooLarge.Error(), http.StatusRequestEntityTooLarge)
+		case errors.Is(err, ErrRestoreOriginalMissing) || errors.Is(err, ErrRestoreConflict):
+			http.Error(w, err.Error(), http.StatusGone)
 		case errors.Is(err, fs.ErrExist):
 			http.Error(w, "node archive already exists", http.StatusConflict)
 		case errors.As(err, &invalid):
@@ -278,11 +432,28 @@ func (s *localStorage) put(w http.ResponseWriter, r *http.Request, object, path 
 		}
 		return
 	}
-	if s.onPublish != nil {
-		if err := s.onPublish(r.Context(), object); err != nil {
-			http.Error(w, "could not finalize node version", http.StatusInternalServerError)
+	if restore != "" {
+		if err := s.verifyRestoreArchive(r.Context(), path, object, digest); err != nil {
+			var invalid invalidNodeZIP
+			if errors.As(err, &invalid) {
+				http.Error(w, invalid.Error(), http.StatusBadRequest)
+			} else {
+				log.Ctx(r.Context()).Error().Err(err).Str("artifact", object).Msg("Could not verify stored ZIP for restore")
+				http.Error(w, "could not verify stored node archive", http.StatusInternalServerError)
+			}
 			return
 		}
+		err = s.onRestore(r.Context(), object, deletedAt)
+	} else if s.onPublish != nil {
+		err = s.onPublish(r.Context(), object)
+	}
+	if errors.Is(err, ErrRestoreConflict) {
+		http.Error(w, ErrRestoreConflict.Error(), http.StatusGone)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not finalize node version", http.StatusInternalServerError)
+		return
 	}
 	w.Header().Set(checksumHeader, digest)
 	w.WriteHeader(http.StatusOK)
@@ -312,7 +483,30 @@ func matchExistingLocalArchive(path, digest string, source io.Reader, allowRetry
 	if err != nil {
 		return "", err
 	}
+	if existing == "" {
+		file, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		defer file.Close()
+		existing, err = archiveChecksum(file)
+		if err != nil {
+			return "", err
+		}
+	}
 	return matchArchiveChecksum(existing, digest, source)
+}
+
+func archiveChecksum(file io.Reader) (string, error) {
+	hash := sha256.New()
+	size, err := io.Copy(hash, io.LimitReader(file, maxArtifactBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if size > maxArtifactBytes {
+		return "", errArtifactTooLarge
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func matchArchiveChecksum(existing, digest string, source io.Reader) (string, error) {
@@ -320,11 +514,11 @@ func matchArchiveChecksum(existing, digest string, source io.Reader) (string, er
 		return "", fs.ErrExist
 	}
 	if digest == "" {
-		hash := sha256.New()
-		if _, err := io.Copy(hash, source); err != nil {
+		var err error
+		digest, err = archiveChecksum(source)
+		if err != nil {
 			return "", err
 		}
-		digest = hex.EncodeToString(hash.Sum(nil))
 	}
 	if digest != existing {
 		return "", fs.ErrExist
@@ -332,81 +526,251 @@ func matchArchiveChecksum(existing, digest string, source io.Reader) (string, er
 	return digest, nil
 }
 
-func (s *localStorage) writeArtifact(ctx context.Context, path, object string, source io.Reader, allowRetry bool) (string, error) {
-	if _, err := os.Stat(path); err == nil {
-		return matchExistingLocalArchive(path, "", source, allowRetry)
-	} else if !errors.Is(err, fs.ErrNotExist) {
+func (s *localStorage) verifyRestoreArchive(ctx context.Context, path, object, wantDigest string) error {
+	stored := path
+	if s.objectStore == nil {
+		var err error
+		stored, err = s.findLocalArtifact(path, object)
+		if err != nil {
+			return err
+		}
+		if stored == "" {
+			return fs.ErrNotExist
+		}
+	}
+	file, err := os.Open(stored)
+	if errors.Is(err, fs.ErrNotExist) && s.objectStore != nil {
+		// writeArtifact already validated the matching ZIP. The mirror is a
+		// bounded cache, so check the durable object when it isn't on disk.
+		artifact, err := s.objectStore.Head(ctx, object)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(artifact.Digest, wantDigest) {
+			return errArtifactChecksum
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	digest, err := archiveChecksum(file)
+	if err != nil {
+		return err
+	}
+	if digest != wantDigest {
+		return errors.New("stored node ZIP does not match the upload")
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if err := validateNodeZIP(file, info.Size(), object); err != nil {
+		return invalidNodeZIP{err}
+	}
+	return nil
+}
+
+func (s *localStorage) writeArtifact(ctx context.Context, path, object string, source io.Reader, allowRetry bool, beforeCreate func() error) (string, error) {
+	paths := []string{path}
+	if s.objectStore == nil {
+		paths = s.localArtifactPaths(path, object)
+	}
+	existing, err := findLocalArtifact(paths...)
+	if err != nil {
 		return "", err
 	}
-	if s.objectStore != nil {
-		existing, err := s.objectStore.Head(ctx, object)
+	if existing != "" {
+		digest, err := matchExistingLocalArchive(existing, "", source, allowRetry)
+		if err != nil || s.objectStore == nil {
+			return digest, err
+		}
+		remote, err := s.objectStore.Head(ctx, object)
 		if err == nil {
-			if !allowRetry {
+			info, err := os.Stat(existing)
+			if err != nil {
+				return "", err
+			}
+			if remote.Size != info.Size() || !strings.EqualFold(remote.Digest, digest) {
 				return "", fs.ErrExist
 			}
-			return matchArchiveChecksum(existing.Digest, "", source)
+			return digest, nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
-	}
-
-	// Stage outside the served path hierarchy, on the same filesystem as the final version.
-	stage, err := os.MkdirTemp(s.dir, ".upload-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(stage)
-	stagedPath := filepath.Join(stage, "node.zip")
-	archive, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err != nil {
-		return "", err
-	}
-	defer archive.Close()
-	hash := sha256.New()
-	size, err := io.Copy(io.MultiWriter(archive, hash), io.LimitReader(source, maxArtifactBytes+1))
-	if err != nil {
-		return "", err
-	}
-	if size > maxArtifactBytes {
-		return "", errArtifactTooLarge
-	}
-	if err := validateNodeZIP(archive, size, object); err != nil {
-		return "", invalidNodeZIP{err}
-	}
-	digest := hex.EncodeToString(hash.Sum(nil))
-	if s.objectStore != nil {
-		if err := archive.Close(); err != nil {
-			return "", err
-		}
-		if err := s.objectStore.Put(ctx, object, stagedPath, digest); err != nil {
+		// This archive might have been published on disk before S3 was enabled.
+		if err := s.objectStore.Put(ctx, object, existing, digest); err != nil {
 			return "", err
 		}
 		return digest, nil
 	}
 
-	if err := archive.Sync(); err != nil {
-		return "", err
-	}
-	if err := archive.Close(); err != nil {
-		return "", err
-	}
-	if err := writeArtifactChecksum(stagedPath+".sha256", digest); err != nil {
-		return "", err
+	var expected *storedNodeArtifact
+	remoteExists := false
+	if s.objectStore != nil {
+		existing, err := s.objectStore.Head(ctx, object)
+		switch {
+		case err == nil:
+			expected = &existing
+			remoteExists = true
+		case errors.Is(err, fs.ErrNotExist):
+			// If a remote object has disappeared, an existing cached copy
+			// still pins the bytes allowed at that coordinate.
+			mirrorPath := filepath.Join(s.mirrorDir, filepath.FromSlash(object))
+			file, info, digest, err := openDiskArtifact(mirrorPath, s.cache)
+			if err != nil {
+				log.Ctx(ctx).Warn().Err(err).Str("artifact", object).Msg("Could not read cache metadata during node upload")
+			}
+			if file != nil {
+				file.Close()
+				expected = &storedNodeArtifact{Size: info.Size(), Digest: digest}
+			}
+		default:
+			return "", err
+		}
+		if expected != nil && (!allowRetry || expected.Digest == "") {
+			return "", fs.ErrExist
+		}
 	}
 
+	staged, err := stageNodeArchive(s.dir, object, source, maxArtifactBytes, expected)
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(staged.dir)
+	if expected == nil && beforeCreate != nil {
+		if err := beforeCreate(); err != nil {
+			return "", err
+		}
+	}
+	if s.objectStore != nil {
+		if !remoteExists {
+			if err := s.objectStore.Put(ctx, object, staged.path(), staged.digest); err != nil {
+				return "", err
+			}
+		}
+		if s.cache != nil {
+			path := filepath.Join(s.mirrorDir, filepath.FromSlash(object))
+			if err := s.cache.copyArchive(staged, path); err != nil {
+				log.Ctx(ctx).Warn().Err(err).Str("artifact", object).Msg("Could not cache uploaded node archive")
+			}
+		}
+		return staged.digest, nil
+	}
+	if err := staged.publish(path, allowRetry); err != nil {
+		return "", err
+	}
+	return staged.digest, nil
+}
+
+func (s *localStorage) warmArtifact(ctx context.Context, object, path string, artifact storedNodeArtifact) error {
+	digestBytes, err := hex.DecodeString(artifact.Digest)
+	if err != nil || len(digestBytes) != sha256.Size || artifact.Size < 1 || artifact.Size > maxArtifactBytes ||
+		!s.cache.fits(artifact.Size) {
+		return nil
+	}
+	if _, warming := s.warming.LoadOrStore(object, struct{}{}); warming {
+		return nil
+	}
+	defer s.warming.Delete(object)
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+
+	warmCtx, cancel := context.WithTimeout(ctx, artifactWarmupTTL)
+	defer cancel()
+	archive, err := s.objectStore.Open(warmCtx, object)
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	staged, err := stageNodeArchive(s.mirrorDir, object, archive, artifact.Size, &artifact)
+	var invalid invalidNodeZIP
+	if errors.Is(err, fs.ErrExist) || errors.Is(err, errArtifactTooLarge) || errors.As(err, &invalid) {
+		return errArtifactChecksum
+	}
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staged.dir)
+	if !artifact.LastModified.IsZero() {
+		if err := os.Chtimes(staged.path(), artifact.LastModified, artifact.LastModified); err != nil {
+			return err
+		}
+	}
+	return s.cache.publish(staged, path, artifact.Size)
+}
+
+type stagedNodeArchive struct {
+	dir, digest string
+}
+
+func (s stagedNodeArchive) path() string {
+	return filepath.Join(s.dir, "node.zip")
+}
+
+func stageNodeArchive(root, object string, source io.Reader, limit int64, expected *storedNodeArtifact) (stagedNodeArchive, error) {
+	// Stage outside the served path hierarchy, on the same filesystem as the final version.
+	stage, err := os.MkdirTemp(root, ".upload-*")
+	if err != nil {
+		return stagedNodeArchive{}, err
+	}
+	staged := stagedNodeArchive{dir: stage}
+	complete := false
+	defer func() {
+		if !complete {
+			os.RemoveAll(stage)
+		}
+	}()
+	archive, err := os.OpenFile(staged.path(), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return stagedNodeArchive{}, err
+	}
+	defer archive.Close()
+	hash := sha256.New()
+	size, err := io.Copy(io.MultiWriter(archive, hash), io.LimitReader(source, limit+1))
+	if err != nil {
+		return stagedNodeArchive{}, err
+	}
+	if size > limit {
+		return stagedNodeArchive{}, errArtifactTooLarge
+	}
+	staged.digest = hex.EncodeToString(hash.Sum(nil))
+	if expected != nil && (size != expected.Size || !strings.EqualFold(staged.digest, expected.Digest)) {
+		return stagedNodeArchive{}, fs.ErrExist
+	}
+	if err := validateNodeZIP(archive, size, object); err != nil {
+		return stagedNodeArchive{}, invalidNodeZIP{err}
+	}
+	if err := archive.Sync(); err != nil {
+		return stagedNodeArchive{}, err
+	}
+	if err := archive.Close(); err != nil {
+		return stagedNodeArchive{}, err
+	}
+	if err := writeArtifactChecksum(staged.path()+".sha256", staged.digest); err != nil {
+		return stagedNodeArchive{}, err
+	}
+	complete = true
+	return staged, nil
+}
+
+func (s stagedNodeArchive) publish(path string, allowRetry bool) error {
 	versionDir := filepath.Dir(path)
 	if err := os.MkdirAll(filepath.Dir(versionDir), 0750); err != nil {
-		return "", err
+		return err
 	}
 	// Publish both files together. Rename cannot replace a non-empty version directory.
-	if err := os.Rename(stage, versionDir); err != nil {
+	if err := os.Rename(s.dir, versionDir); err != nil {
 		if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTEMPTY) {
-			return matchExistingLocalArchive(path, digest, source, allowRetry)
+			_, err := matchExistingLocalArchive(path, s.digest, nil, allowRetry)
+			return err
 		}
-		return "", err
+		return err
 	}
-	return digest, nil
+	return nil
 }
 
 func writeArtifactChecksum(path, digest string) error {

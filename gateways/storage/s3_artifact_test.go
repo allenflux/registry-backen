@@ -60,6 +60,9 @@ func TestS3NodeArtifactStoreConditionalPutAndDownload(t *testing.T) {
 			headers.Set("Last-Modified", modified)
 			headers.Set("X-Amz-Meta-Sha256", storedDigest)
 			return s3ArtifactResponse(http.StatusOK, headers, ""), nil
+		case http.MethodGet:
+			require.Contains(t, req.Header.Get("Authorization"), "Credential=test-key/")
+			return s3ArtifactResponse(http.StatusOK, nil, contents), nil
 		default:
 			t.Fatalf("unexpected method: %s", req.Method)
 			return nil, nil
@@ -84,6 +87,12 @@ func TestS3NodeArtifactStoreConditionalPutAndDownload(t *testing.T) {
 	modifiedAt, err := http.ParseTime(modified)
 	require.NoError(t, err)
 	require.Equal(t, storedNodeArtifact{Size: int64(len(contents)), Digest: digest, LastModified: modifiedAt}, result)
+	body, err := store.Open(ctx, object)
+	require.NoError(t, err)
+	data, err := io.ReadAll(body)
+	require.NoError(t, err)
+	require.NoError(t, body.Close())
+	require.Equal(t, contents, string(data))
 
 	download, err := store.DownloadURL(ctx, object)
 	require.NoError(t, err)
