@@ -20,6 +20,36 @@ Registry 的 API 和 ZIP 存储可以使用不同域名。将 `NODE_PACK_BASE_UR
 
 自托管后台删除整个节点包时会下架该包并保留版本历史和 ZIP。管理员或原发布者可使用同一包名重新发布，包会在 ZIP 校验通过后恢复。恢复已有版本时上传与原制品 SHA-256 一致的 ZIP。内容有改动时使用新版本号。
 
+### 发布节点类型和 Schema
+
+在目标镜像加载待发布的节点包后，从受信任的 ComfyUI `/object_info` 采集该包的节点类型。每个 `--node-id` 都填注册 ID，也就是 API 工作流中的 `class_type`。采集前确认快照中的内容适合公开展示，例如模型选择列表。使用 `--object-info-file` 可以从已保存的快照采集。
+
+```sh
+python3 scripts/node_pack.py manifest --comfy-url http://127.0.0.1:8188 \
+  --node-id RegistryCRC32C --out /path/to/staging/comfy-nodes.json
+python3 scripts/node_pack.py build /path/to/staging --out /tmp/node-packs
+```
+
+在隔离、断网且没有其他自定义节点包的目标 ComfyUI 镜像中，验收最终 ZIP。验收器用实际 ComfyUI 加载器注册节点，对比清单 ID 的完整集合和输入输出 Schema。未注册、漏声明、重复注册或 Schema 不一致都会使验收失败。模型或资源导出的动态选项需要在验收时显式声明可变化的输入。
+
+```sh
+python3 scripts/verify_node_pack_runtime.py /path/to/final.zip \
+  --comfy-root /app/ComfyUI --device default --require-manifest --result-out /path/to/verified.json
+```
+
+上传同一个 ZIP 后，在持有 `REGISTRY_NODE_VERIFIER_KEY` 的受信任签名环境提交报告。签名环境与节点执行环境分开，验收器运行时无需密钥。Registry 校验签名并重新计算发布制品的 SHA-256。通过后，版本详情和 `GET /nodes/{nodeId}/versions/{version}/comfy-nodes` 才会展示对应节点。只有验证通过的版本进入节点 ID 搜索。
+
+```sh
+python3 scripts/submit_node_verification.py /path/to/verified.json \
+  --registry https://registry.example.com
+```
+
+补录旧版本时，从私库下载该版本的原 ZIP，在目标镜像执行相同验收，去掉 `--require-manifest`。验收器从实际注册结果生成报告，签名提交过程只写节点索引，原 ZIP 和版本号照旧。
+
+验收进程超时或报错时不会生成成功报告。使用新的报告输出路径重跑，并在退出码为零后提交。Registry 读取已发布 ZIP 超时会返回 `504`，可以重试原报告。只有核验完成后才会开启短事务写入索引。
+
+公开目录的搜索框可以直接输入节点 ID。自动化客户端可把 API 工作流中的 `class_type` 原样传给 `GET /comfy-nodes/resolve`，返回所有匹配包和各包最新的匹配版本。这个查询只匹配已公开、已建立索引的可安装版本。安装时使用命中的 `node_id@version`，因为包的最新发布版可能已经移除了该节点。
+
 **可运行的 Rust 示例。** [CRC-32C 节点](examples/crc32c) 通过 Python 标准库加载包内原生库。安装 Rust 和 Python 3.11+ 后，以下命令会编译本机架构的库、检查已知输入、生成 ZIP 和摘要。在自己的 Registry 发布示例前，先将 `examples/crc32c/node/pyproject.toml` 中的发布者和源码地址改为实际值。
 
 ```sh

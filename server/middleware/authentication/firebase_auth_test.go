@@ -44,7 +44,10 @@ func TestAllowlist(t *testing.T) {
 		{"Get all node versions", "/nodes/node-id/versions", "GET", true},
 		{"Get specific node version", "/nodes/node-id/versions/1.0.0", "GET", true},
 		{"Create Comfy Nodes", "/nodes/test/versions/1.0.0/comfy-nodes", "POST", true},
+		{"List Comfy Nodes", "/nodes/test/versions/1.0.0/comfy-nodes", "GET", true},
 		{"Get a Comfy-Node", "/nodes/test/versions/1.0.0/comfy-nodes/test", "GET", true},
+		{"Resolve Comfy Node", "/comfy-nodes/resolve?class_type=Node", "GET", true},
+		{"Resolve Comfy Node POST", "/comfy-nodes/resolve", "POST", false},
 
 		{"Publisher POST", "/publishers", "POST", false},
 		{"Unauthorized Path", "/nonexistent", "GET", false},

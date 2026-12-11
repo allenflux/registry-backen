@@ -1,16 +1,35 @@
 package schema
 
 import (
+	"bytes"
+	"encoding/json"
+
 	"entgo.io/ent"
 	"entgo.io/ent/dialect"
 	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
+	"entgo.io/ent/schema/index"
 	"entgo.io/ent/schema/mixin"
 	"github.com/google/uuid"
 )
 
 type ComfyNode struct {
 	ent.Schema
+}
+
+// ComfyNodeObjectInfo preserves integer-valued inputs such as 64-bit seeds
+// when loading the schema from PostgreSQL JSONB.
+type ComfyNodeObjectInfo map[string]any
+
+func (info *ComfyNodeObjectInfo) UnmarshalJSON(data []byte) error {
+	var decoded map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&decoded); err != nil {
+		return err
+	}
+	*info = decoded
+	return nil
 }
 
 func (ComfyNode) Fields() []ent.Field {
@@ -20,6 +39,12 @@ func (ComfyNode) Fields() []ent.Field {
 			dialect.Postgres: "text",
 		}),
 		field.UUID("node_version_id", uuid.UUID{}),
+		field.String("display_name").SchemaType(map[string]string{
+			dialect.Postgres: "text",
+		}).Optional(),
+		field.JSON("object_info", ComfyNodeObjectInfo{}).SchemaType(map[string]string{
+			dialect.Postgres: "jsonb",
+		}).Optional(),
 		field.String("category").SchemaType(map[string]string{
 			dialect.Postgres: "text",
 		}).Optional(),
@@ -47,6 +72,12 @@ func (ComfyNode) Fields() []ent.Field {
 func (ComfyNode) Mixin() []ent.Mixin {
 	return []ent.Mixin{
 		mixin.Time{},
+	}
+}
+
+func (ComfyNode) Indexes() []ent.Index {
+	return []ent.Index{
+		index.Fields("name"),
 	}
 }
 

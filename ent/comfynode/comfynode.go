@@ -23,6 +23,10 @@ const (
 	FieldName = "name"
 	// FieldNodeVersionID holds the string denoting the node_version_id field in the database.
 	FieldNodeVersionID = "node_version_id"
+	// FieldDisplayName holds the string denoting the display_name field in the database.
+	FieldDisplayName = "display_name"
+	// FieldObjectInfo holds the string denoting the object_info field in the database.
+	FieldObjectInfo = "object_info"
 	// FieldCategory holds the string denoting the category field in the database.
 	FieldCategory = "category"
 	// FieldDescription holds the string denoting the description field in the database.
@@ -61,6 +65,8 @@ var Columns = []string{
 	FieldUpdateTime,
 	FieldName,
 	FieldNodeVersionID,
+	FieldDisplayName,
+	FieldObjectInfo,
 	FieldCategory,
 	FieldDescription,
 	FieldInputTypes,
@@ -125,6 +131,11 @@ func ByName(opts ...sql.OrderTermOption) OrderOption {
 // ByNodeVersionID orders the results by the node_version_id field.
 func ByNodeVersionID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldNodeVersionID, opts...).ToFunc()
+}
+
+// ByDisplayName orders the results by the display_name field.
+func ByDisplayName(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDisplayName, opts...).ToFunc()
 }
 
 // ByCategory orders the results by the category field.

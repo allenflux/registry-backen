@@ -9,6 +9,7 @@ import (
 	"registry-backend/ent/comfynode"
 	"registry-backend/ent/nodeversion"
 	"registry-backend/ent/predicate"
+	"registry-backend/ent/schema"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -63,6 +64,38 @@ func (cnu *ComfyNodeUpdate) SetNillableNodeVersionID(u *uuid.UUID) *ComfyNodeUpd
 	if u != nil {
 		cnu.SetNodeVersionID(*u)
 	}
+	return cnu
+}
+
+// SetDisplayName sets the "display_name" field.
+func (cnu *ComfyNodeUpdate) SetDisplayName(s string) *ComfyNodeUpdate {
+	cnu.mutation.SetDisplayName(s)
+	return cnu
+}
+
+// SetNillableDisplayName sets the "display_name" field if the given value is not nil.
+func (cnu *ComfyNodeUpdate) SetNillableDisplayName(s *string) *ComfyNodeUpdate {
+	if s != nil {
+		cnu.SetDisplayName(*s)
+	}
+	return cnu
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (cnu *ComfyNodeUpdate) ClearDisplayName() *ComfyNodeUpdate {
+	cnu.mutation.ClearDisplayName()
+	return cnu
+}
+
+// SetObjectInfo sets the "object_info" field.
+func (cnu *ComfyNodeUpdate) SetObjectInfo(snoi schema.ComfyNodeObjectInfo) *ComfyNodeUpdate {
+	cnu.mutation.SetObjectInfo(snoi)
+	return cnu
+}
+
+// ClearObjectInfo clears the value of the "object_info" field.
+func (cnu *ComfyNodeUpdate) ClearObjectInfo() *ComfyNodeUpdate {
+	cnu.mutation.ClearObjectInfo()
 	return cnu
 }
 
@@ -334,6 +367,18 @@ func (cnu *ComfyNodeUpdate) sqlSave(ctx context.Context) (n int, err error) {
 	if value, ok := cnu.mutation.Name(); ok {
 		_spec.SetField(comfynode.FieldName, field.TypeString, value)
 	}
+	if value, ok := cnu.mutation.DisplayName(); ok {
+		_spec.SetField(comfynode.FieldDisplayName, field.TypeString, value)
+	}
+	if cnu.mutation.DisplayNameCleared() {
+		_spec.ClearField(comfynode.FieldDisplayName, field.TypeString)
+	}
+	if value, ok := cnu.mutation.ObjectInfo(); ok {
+		_spec.SetField(comfynode.FieldObjectInfo, field.TypeJSON, value)
+	}
+	if cnu.mutation.ObjectInfoCleared() {
+		_spec.ClearField(comfynode.FieldObjectInfo, field.TypeJSON)
+	}
 	if value, ok := cnu.mutation.Category(); ok {
 		_spec.SetField(comfynode.FieldCategory, field.TypeString, value)
 	}
@@ -475,6 +520,38 @@ func (cnuo *ComfyNodeUpdateOne) SetNillableNodeVersionID(u *uuid.UUID) *ComfyNod
 	if u != nil {
 		cnuo.SetNodeVersionID(*u)
 	}
+	return cnuo
+}
+
+// SetDisplayName sets the "display_name" field.
+func (cnuo *ComfyNodeUpdateOne) SetDisplayName(s string) *ComfyNodeUpdateOne {
+	cnuo.mutation.SetDisplayName(s)
+	return cnuo
+}
+
+// SetNillableDisplayName sets the "display_name" field if the given value is not nil.
+func (cnuo *ComfyNodeUpdateOne) SetNillableDisplayName(s *string) *ComfyNodeUpdateOne {
+	if s != nil {
+		cnuo.SetDisplayName(*s)
+	}
+	return cnuo
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (cnuo *ComfyNodeUpdateOne) ClearDisplayName() *ComfyNodeUpdateOne {
+	cnuo.mutation.ClearDisplayName()
+	return cnuo
+}
+
+// SetObjectInfo sets the "object_info" field.
+func (cnuo *ComfyNodeUpdateOne) SetObjectInfo(snoi schema.ComfyNodeObjectInfo) *ComfyNodeUpdateOne {
+	cnuo.mutation.SetObjectInfo(snoi)
+	return cnuo
+}
+
+// ClearObjectInfo clears the value of the "object_info" field.
+func (cnuo *ComfyNodeUpdateOne) ClearObjectInfo() *ComfyNodeUpdateOne {
+	cnuo.mutation.ClearObjectInfo()
 	return cnuo
 }
 
@@ -775,6 +852,18 @@ func (cnuo *ComfyNodeUpdateOne) sqlSave(ctx context.Context) (_node *ComfyNode, 
 	}
 	if value, ok := cnuo.mutation.Name(); ok {
 		_spec.SetField(comfynode.FieldName, field.TypeString, value)
+	}
+	if value, ok := cnuo.mutation.DisplayName(); ok {
+		_spec.SetField(comfynode.FieldDisplayName, field.TypeString, value)
+	}
+	if cnuo.mutation.DisplayNameCleared() {
+		_spec.ClearField(comfynode.FieldDisplayName, field.TypeString)
+	}
+	if value, ok := cnuo.mutation.ObjectInfo(); ok {
+		_spec.SetField(comfynode.FieldObjectInfo, field.TypeJSON, value)
+	}
+	if cnuo.mutation.ObjectInfoCleared() {
+		_spec.ClearField(comfynode.FieldObjectInfo, field.TypeJSON)
 	}
 	if value, ok := cnuo.mutation.Category(); ok {
 		_spec.SetField(comfynode.FieldCategory, field.TypeString, value)

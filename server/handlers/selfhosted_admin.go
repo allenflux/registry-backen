@@ -40,6 +40,7 @@ const (
 
 type selfhostedAdmin struct {
 	key          []byte
+	verifierKey  []byte
 	passwordHash []byte
 	origin       string
 	secure       bool
@@ -51,11 +52,15 @@ type selfhostedAdmin struct {
 
 // NewSelfhostedAdminHandler serves only the local management surface. It is
 // mounted separately from Firebase authentication and the public CORS policy.
-func NewSelfhostedAdminHandler(accessKey, password string, base *url.URL, impl *implementation.DripStrictServerImplementation) (http.Handler, error) {
+func NewSelfhostedAdminHandler(accessKey, password, verifierKey string, base *url.URL, impl *implementation.DripStrictServerImplementation) (http.Handler, error) {
+	if verifierKey != "" && len(verifierKey) < 32 {
+		return nil, fmt.Errorf("REGISTRY_NODE_VERIFIER_KEY must be at least 32 bytes")
+	}
 	a := &selfhostedAdmin{
-		impl:     impl,
-		login:    rate.NewLimiter(rate.Every(time.Second), 5),
-		sessions: make(map[[sha256.Size]byte]time.Time),
+		impl:        impl,
+		verifierKey: []byte(verifierKey),
+		login:       rate.NewLimiter(rate.Every(time.Second), 5),
+		sessions:    make(map[[sha256.Size]byte]time.Time),
 	}
 	switch {
 	case accessKey != "" && password != "":
@@ -108,6 +113,7 @@ func NewSelfhostedAdminHandler(accessKey, password string, base *url.URL, impl *
 	e.POST(SelfhostedAdminPath+"/session", a.startSession)
 	e.DELETE(SelfhostedAdminPath+"/session", a.endSession)
 	e.POST(SelfhostedAdminPath+"/publishers/:publisherId/nodes/:nodeId/versions", a.publishVersion, a.authorize)
+	e.POST(SelfhostedAdminPath+"/nodes/:nodeId/versions/:version/comfy-nodes", a.importComfyNodes)
 	e.DELETE(SelfhostedAdminPath+"/nodes/:nodeId", a.deleteNode, a.authorize)
 	e.DELETE(SelfhostedAdminPath+"/nodes/:nodeId/versions/:version", a.deleteVersion, a.authorize)
 	return e, nil

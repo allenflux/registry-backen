@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"registry-backend/ent/comfynode"
 	"registry-backend/ent/nodeversion"
+	"registry-backend/ent/schema"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -62,6 +63,26 @@ func (cnc *ComfyNodeCreate) SetName(s string) *ComfyNodeCreate {
 // SetNodeVersionID sets the "node_version_id" field.
 func (cnc *ComfyNodeCreate) SetNodeVersionID(u uuid.UUID) *ComfyNodeCreate {
 	cnc.mutation.SetNodeVersionID(u)
+	return cnc
+}
+
+// SetDisplayName sets the "display_name" field.
+func (cnc *ComfyNodeCreate) SetDisplayName(s string) *ComfyNodeCreate {
+	cnc.mutation.SetDisplayName(s)
+	return cnc
+}
+
+// SetNillableDisplayName sets the "display_name" field if the given value is not nil.
+func (cnc *ComfyNodeCreate) SetNillableDisplayName(s *string) *ComfyNodeCreate {
+	if s != nil {
+		cnc.SetDisplayName(*s)
+	}
+	return cnc
+}
+
+// SetObjectInfo sets the "object_info" field.
+func (cnc *ComfyNodeCreate) SetObjectInfo(snoi schema.ComfyNodeObjectInfo) *ComfyNodeCreate {
+	cnc.mutation.SetObjectInfo(snoi)
 	return cnc
 }
 
@@ -334,6 +355,14 @@ func (cnc *ComfyNodeCreate) createSpec() (*ComfyNode, *sqlgraph.CreateSpec) {
 		_spec.SetField(comfynode.FieldName, field.TypeString, value)
 		_node.Name = value
 	}
+	if value, ok := cnc.mutation.DisplayName(); ok {
+		_spec.SetField(comfynode.FieldDisplayName, field.TypeString, value)
+		_node.DisplayName = value
+	}
+	if value, ok := cnc.mutation.ObjectInfo(); ok {
+		_spec.SetField(comfynode.FieldObjectInfo, field.TypeJSON, value)
+		_node.ObjectInfo = value
+	}
 	if value, ok := cnc.mutation.Category(); ok {
 		_spec.SetField(comfynode.FieldCategory, field.TypeString, value)
 		_node.Category = value
@@ -472,6 +501,42 @@ func (u *ComfyNodeUpsert) SetNodeVersionID(v uuid.UUID) *ComfyNodeUpsert {
 // UpdateNodeVersionID sets the "node_version_id" field to the value that was provided on create.
 func (u *ComfyNodeUpsert) UpdateNodeVersionID() *ComfyNodeUpsert {
 	u.SetExcluded(comfynode.FieldNodeVersionID)
+	return u
+}
+
+// SetDisplayName sets the "display_name" field.
+func (u *ComfyNodeUpsert) SetDisplayName(v string) *ComfyNodeUpsert {
+	u.Set(comfynode.FieldDisplayName, v)
+	return u
+}
+
+// UpdateDisplayName sets the "display_name" field to the value that was provided on create.
+func (u *ComfyNodeUpsert) UpdateDisplayName() *ComfyNodeUpsert {
+	u.SetExcluded(comfynode.FieldDisplayName)
+	return u
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (u *ComfyNodeUpsert) ClearDisplayName() *ComfyNodeUpsert {
+	u.SetNull(comfynode.FieldDisplayName)
+	return u
+}
+
+// SetObjectInfo sets the "object_info" field.
+func (u *ComfyNodeUpsert) SetObjectInfo(v schema.ComfyNodeObjectInfo) *ComfyNodeUpsert {
+	u.Set(comfynode.FieldObjectInfo, v)
+	return u
+}
+
+// UpdateObjectInfo sets the "object_info" field to the value that was provided on create.
+func (u *ComfyNodeUpsert) UpdateObjectInfo() *ComfyNodeUpsert {
+	u.SetExcluded(comfynode.FieldObjectInfo)
+	return u
+}
+
+// ClearObjectInfo clears the value of the "object_info" field.
+func (u *ComfyNodeUpsert) ClearObjectInfo() *ComfyNodeUpsert {
+	u.SetNull(comfynode.FieldObjectInfo)
 	return u
 }
 
@@ -727,6 +792,48 @@ func (u *ComfyNodeUpsertOne) SetNodeVersionID(v uuid.UUID) *ComfyNodeUpsertOne {
 func (u *ComfyNodeUpsertOne) UpdateNodeVersionID() *ComfyNodeUpsertOne {
 	return u.Update(func(s *ComfyNodeUpsert) {
 		s.UpdateNodeVersionID()
+	})
+}
+
+// SetDisplayName sets the "display_name" field.
+func (u *ComfyNodeUpsertOne) SetDisplayName(v string) *ComfyNodeUpsertOne {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.SetDisplayName(v)
+	})
+}
+
+// UpdateDisplayName sets the "display_name" field to the value that was provided on create.
+func (u *ComfyNodeUpsertOne) UpdateDisplayName() *ComfyNodeUpsertOne {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.UpdateDisplayName()
+	})
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (u *ComfyNodeUpsertOne) ClearDisplayName() *ComfyNodeUpsertOne {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.ClearDisplayName()
+	})
+}
+
+// SetObjectInfo sets the "object_info" field.
+func (u *ComfyNodeUpsertOne) SetObjectInfo(v schema.ComfyNodeObjectInfo) *ComfyNodeUpsertOne {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.SetObjectInfo(v)
+	})
+}
+
+// UpdateObjectInfo sets the "object_info" field to the value that was provided on create.
+func (u *ComfyNodeUpsertOne) UpdateObjectInfo() *ComfyNodeUpsertOne {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.UpdateObjectInfo()
+	})
+}
+
+// ClearObjectInfo clears the value of the "object_info" field.
+func (u *ComfyNodeUpsertOne) ClearObjectInfo() *ComfyNodeUpsertOne {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.ClearObjectInfo()
 	})
 }
 
@@ -1176,6 +1283,48 @@ func (u *ComfyNodeUpsertBulk) SetNodeVersionID(v uuid.UUID) *ComfyNodeUpsertBulk
 func (u *ComfyNodeUpsertBulk) UpdateNodeVersionID() *ComfyNodeUpsertBulk {
 	return u.Update(func(s *ComfyNodeUpsert) {
 		s.UpdateNodeVersionID()
+	})
+}
+
+// SetDisplayName sets the "display_name" field.
+func (u *ComfyNodeUpsertBulk) SetDisplayName(v string) *ComfyNodeUpsertBulk {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.SetDisplayName(v)
+	})
+}
+
+// UpdateDisplayName sets the "display_name" field to the value that was provided on create.
+func (u *ComfyNodeUpsertBulk) UpdateDisplayName() *ComfyNodeUpsertBulk {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.UpdateDisplayName()
+	})
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (u *ComfyNodeUpsertBulk) ClearDisplayName() *ComfyNodeUpsertBulk {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.ClearDisplayName()
+	})
+}
+
+// SetObjectInfo sets the "object_info" field.
+func (u *ComfyNodeUpsertBulk) SetObjectInfo(v schema.ComfyNodeObjectInfo) *ComfyNodeUpsertBulk {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.SetObjectInfo(v)
+	})
+}
+
+// UpdateObjectInfo sets the "object_info" field to the value that was provided on create.
+func (u *ComfyNodeUpsertBulk) UpdateObjectInfo() *ComfyNodeUpsertBulk {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.UpdateObjectInfo()
+	})
+}
+
+// ClearObjectInfo clears the value of the "object_info" field.
+func (u *ComfyNodeUpsertBulk) ClearObjectInfo() *ComfyNodeUpsertBulk {
+	return u.Update(func(s *ComfyNodeUpsert) {
+		s.ClearObjectInfo()
 	})
 }
 

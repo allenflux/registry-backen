@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"registry-backend/ent/comfynode"
 	"registry-backend/ent/nodeversion"
+	"registry-backend/ent/schema"
 	"strings"
 	"time"
 
@@ -28,6 +29,10 @@ type ComfyNode struct {
 	Name string `json:"name,omitempty"`
 	// NodeVersionID holds the value of the "node_version_id" field.
 	NodeVersionID uuid.UUID `json:"node_version_id,omitempty"`
+	// DisplayName holds the value of the "display_name" field.
+	DisplayName string `json:"display_name,omitempty"`
+	// ObjectInfo holds the value of the "object_info" field.
+	ObjectInfo schema.ComfyNodeObjectInfo `json:"object_info,omitempty"`
 	// Category holds the value of the "category" field.
 	Category string `json:"category,omitempty"`
 	// Description holds the value of the "description" field.
@@ -77,11 +82,11 @@ func (*ComfyNode) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case comfynode.FieldOutputIsList:
+		case comfynode.FieldObjectInfo, comfynode.FieldOutputIsList:
 			values[i] = new([]byte)
 		case comfynode.FieldDeprecated, comfynode.FieldExperimental:
 			values[i] = new(sql.NullBool)
-		case comfynode.FieldName, comfynode.FieldCategory, comfynode.FieldDescription, comfynode.FieldInputTypes, comfynode.FieldReturnNames, comfynode.FieldReturnTypes, comfynode.FieldFunction:
+		case comfynode.FieldName, comfynode.FieldDisplayName, comfynode.FieldCategory, comfynode.FieldDescription, comfynode.FieldInputTypes, comfynode.FieldReturnNames, comfynode.FieldReturnTypes, comfynode.FieldFunction:
 			values[i] = new(sql.NullString)
 		case comfynode.FieldCreateTime, comfynode.FieldUpdateTime:
 			values[i] = new(sql.NullTime)
@@ -131,6 +136,20 @@ func (cn *ComfyNode) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field node_version_id", values[i])
 			} else if value != nil {
 				cn.NodeVersionID = *value
+			}
+		case comfynode.FieldDisplayName:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field display_name", values[i])
+			} else if value.Valid {
+				cn.DisplayName = value.String
+			}
+		case comfynode.FieldObjectInfo:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field object_info", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &cn.ObjectInfo); err != nil {
+					return fmt.Errorf("unmarshal field object_info: %w", err)
+				}
 			}
 		case comfynode.FieldCategory:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -240,6 +259,12 @@ func (cn *ComfyNode) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("node_version_id=")
 	builder.WriteString(fmt.Sprintf("%v", cn.NodeVersionID))
+	builder.WriteString(", ")
+	builder.WriteString("display_name=")
+	builder.WriteString(cn.DisplayName)
+	builder.WriteString(", ")
+	builder.WriteString("object_info=")
+	builder.WriteString(fmt.Sprintf("%v", cn.ObjectInfo))
 	builder.WriteString(", ")
 	builder.WriteString("category=")
 	builder.WriteString(cn.Category)

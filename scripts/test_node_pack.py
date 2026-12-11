@@ -1,4 +1,5 @@
 import hashlib
+import io
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import tempfile
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import node_pack
@@ -87,6 +89,53 @@ class NodePackTest(unittest.TestCase):
         self.assertEqual(requests[0][1]["node_version"], {"version": "1.0.0", "dependencies": []})
         self.assertEqual(requests[1], ("/storage/upload?signature=test", package.read_bytes(), "application/zip"))
         self.assertEqual(requests[2], requests[1])
+
+    def test_manifest_preserves_explicit_object_info_and_is_built_into_zip(self):
+        schema = {
+            "name": "MaskCodec",
+            "display_name": "遮罩编解码器",
+            "category": "mask/codec",
+            "input": {"required": {"seed": ["INT", {"max": 2**64 - 1}]}},
+            "future_field": ["extension", {"nullable": None}],
+        }
+        snapshot = self.source.parent / "object-info.json"
+        snapshot.write_text(json.dumps({"Unrelated": {"name": "Unrelated"}, "MaskCodec": schema}))
+        manifest = self.source / "comfy-nodes.json"
+        count = node_pack.write_node_manifest(manifest, ["MaskCodec"], object_info_file=snapshot)
+        self.assertEqual(count, 1)
+        expected = {
+            "version": 1,
+            "nodes": [
+                {"id": "MaskCodec", "name": "遮罩编解码器", "category": "mask/codec", "schema": schema},
+            ],
+        }
+        self.assertEqual(json.loads(manifest.read_text()), expected)
+        package, _ = node_pack.build(self.source, self.out)
+        with ZipFile(package) as archive:
+            self.assertEqual(json.loads(archive.read(manifest.name)), expected)
+
+    def test_manifest_requests_only_selected_class_from_trusted_comfy(self):
+        node_id = " Node/Family\\Class (β) "
+        manifest = self.source / "comfy-nodes.json"
+        payload = {node_id: {"name": node_id, "output": ["IMAGE"]}}
+        with patch.object(node_pack, "urlopen", return_value=io.BytesIO(json.dumps(payload).encode())) as get:
+            node_pack.write_node_manifest(manifest, [node_id], comfy_url="https://comfy.example.test")
+        request = get.call_args.args[0]
+        self.assertEqual(request.full_url, "https://comfy.example.test/object_info/%20Node%2FFamily%5CClass%20%28%CE%B2%29%20")
+        self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(json.loads(manifest.read_text())["nodes"][0]["schema"], payload[node_id])
+
+    def test_manifest_rejects_missing_invalid_and_mismatched_nodes(self):
+        snapshot = self.source.parent / "object-info.json"
+        snapshot.write_text(json.dumps({"WrongKey": {"name": "OtherNode"}}))
+        manifest = self.source / "comfy-nodes.json"
+        for node_ids in (["Missing"], ["WrongKey"], ["   "], ["Node", "Node"]):
+            with self.subTest(node_ids=node_ids), self.assertRaises(ValueError):
+                node_pack.write_node_manifest(manifest, node_ids, object_info_file=snapshot)
+        snapshot.write_text(json.dumps({"Node": {"name": "Node", "description": "\0"}}))
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            node_pack.write_node_manifest(manifest, ["Node"], object_info_file=snapshot)
+        self.assertFalse(manifest.exists())
 
     def test_modified_zip_is_rejected_before_publication(self):
         package, _ = node_pack.build(self.source, self.out)

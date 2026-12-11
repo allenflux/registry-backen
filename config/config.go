@@ -26,6 +26,7 @@ type Config struct {
 	AWSNodePackBucket                    string
 	RegistryAdminKey                     string
 	RegistryAdminPassword                string
+	RegistryNodeVerifierKey              string
 	MixpanelToken                        string
 	PubSubTopic                          string
 	NewRelicLicenseKey                   string

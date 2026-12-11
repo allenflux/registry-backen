@@ -1795,6 +1795,8 @@ type ComfyNodeMutation struct {
 	create_time          *time.Time
 	update_time          *time.Time
 	name                 *string
+	display_name         *string
+	object_info          *schema.ComfyNodeObjectInfo
 	category             *string
 	description          *string
 	input_types          *string
@@ -2059,6 +2061,104 @@ func (m *ComfyNodeMutation) OldNodeVersionID(ctx context.Context) (v uuid.UUID, 
 // ResetNodeVersionID resets all changes to the "node_version_id" field.
 func (m *ComfyNodeMutation) ResetNodeVersionID() {
 	m.versions = nil
+}
+
+// SetDisplayName sets the "display_name" field.
+func (m *ComfyNodeMutation) SetDisplayName(s string) {
+	m.display_name = &s
+}
+
+// DisplayName returns the value of the "display_name" field in the mutation.
+func (m *ComfyNodeMutation) DisplayName() (r string, exists bool) {
+	v := m.display_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDisplayName returns the old "display_name" field's value of the ComfyNode entity.
+// If the ComfyNode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ComfyNodeMutation) OldDisplayName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDisplayName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDisplayName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDisplayName: %w", err)
+	}
+	return oldValue.DisplayName, nil
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (m *ComfyNodeMutation) ClearDisplayName() {
+	m.display_name = nil
+	m.clearedFields[comfynode.FieldDisplayName] = struct{}{}
+}
+
+// DisplayNameCleared returns if the "display_name" field was cleared in this mutation.
+func (m *ComfyNodeMutation) DisplayNameCleared() bool {
+	_, ok := m.clearedFields[comfynode.FieldDisplayName]
+	return ok
+}
+
+// ResetDisplayName resets all changes to the "display_name" field.
+func (m *ComfyNodeMutation) ResetDisplayName() {
+	m.display_name = nil
+	delete(m.clearedFields, comfynode.FieldDisplayName)
+}
+
+// SetObjectInfo sets the "object_info" field.
+func (m *ComfyNodeMutation) SetObjectInfo(snoi schema.ComfyNodeObjectInfo) {
+	m.object_info = &snoi
+}
+
+// ObjectInfo returns the value of the "object_info" field in the mutation.
+func (m *ComfyNodeMutation) ObjectInfo() (r schema.ComfyNodeObjectInfo, exists bool) {
+	v := m.object_info
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldObjectInfo returns the old "object_info" field's value of the ComfyNode entity.
+// If the ComfyNode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ComfyNodeMutation) OldObjectInfo(ctx context.Context) (v schema.ComfyNodeObjectInfo, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldObjectInfo is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldObjectInfo requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldObjectInfo: %w", err)
+	}
+	return oldValue.ObjectInfo, nil
+}
+
+// ClearObjectInfo clears the value of the "object_info" field.
+func (m *ComfyNodeMutation) ClearObjectInfo() {
+	m.object_info = nil
+	m.clearedFields[comfynode.FieldObjectInfo] = struct{}{}
+}
+
+// ObjectInfoCleared returns if the "object_info" field was cleared in this mutation.
+func (m *ComfyNodeMutation) ObjectInfoCleared() bool {
+	_, ok := m.clearedFields[comfynode.FieldObjectInfo]
+	return ok
+}
+
+// ResetObjectInfo resets all changes to the "object_info" field.
+func (m *ComfyNodeMutation) ResetObjectInfo() {
+	m.object_info = nil
+	delete(m.clearedFields, comfynode.FieldObjectInfo)
 }
 
 // SetCategory sets the "category" field.
@@ -2592,7 +2692,7 @@ func (m *ComfyNodeMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ComfyNodeMutation) Fields() []string {
-	fields := make([]string, 0, 13)
+	fields := make([]string, 0, 15)
 	if m.create_time != nil {
 		fields = append(fields, comfynode.FieldCreateTime)
 	}
@@ -2604,6 +2704,12 @@ func (m *ComfyNodeMutation) Fields() []string {
 	}
 	if m.versions != nil {
 		fields = append(fields, comfynode.FieldNodeVersionID)
+	}
+	if m.display_name != nil {
+		fields = append(fields, comfynode.FieldDisplayName)
+	}
+	if m.object_info != nil {
+		fields = append(fields, comfynode.FieldObjectInfo)
 	}
 	if m.category != nil {
 		fields = append(fields, comfynode.FieldCategory)
@@ -2648,6 +2754,10 @@ func (m *ComfyNodeMutation) Field(name string) (ent.Value, bool) {
 		return m.Name()
 	case comfynode.FieldNodeVersionID:
 		return m.NodeVersionID()
+	case comfynode.FieldDisplayName:
+		return m.DisplayName()
+	case comfynode.FieldObjectInfo:
+		return m.ObjectInfo()
 	case comfynode.FieldCategory:
 		return m.Category()
 	case comfynode.FieldDescription:
@@ -2683,6 +2793,10 @@ func (m *ComfyNodeMutation) OldField(ctx context.Context, name string) (ent.Valu
 		return m.OldName(ctx)
 	case comfynode.FieldNodeVersionID:
 		return m.OldNodeVersionID(ctx)
+	case comfynode.FieldDisplayName:
+		return m.OldDisplayName(ctx)
+	case comfynode.FieldObjectInfo:
+		return m.OldObjectInfo(ctx)
 	case comfynode.FieldCategory:
 		return m.OldCategory(ctx)
 	case comfynode.FieldDescription:
@@ -2737,6 +2851,20 @@ func (m *ComfyNodeMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetNodeVersionID(v)
+		return nil
+	case comfynode.FieldDisplayName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDisplayName(v)
+		return nil
+	case comfynode.FieldObjectInfo:
+		v, ok := value.(schema.ComfyNodeObjectInfo)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetObjectInfo(v)
 		return nil
 	case comfynode.FieldCategory:
 		v, ok := value.(string)
@@ -2831,6 +2959,12 @@ func (m *ComfyNodeMutation) AddField(name string, value ent.Value) error {
 // mutation.
 func (m *ComfyNodeMutation) ClearedFields() []string {
 	var fields []string
+	if m.FieldCleared(comfynode.FieldDisplayName) {
+		fields = append(fields, comfynode.FieldDisplayName)
+	}
+	if m.FieldCleared(comfynode.FieldObjectInfo) {
+		fields = append(fields, comfynode.FieldObjectInfo)
+	}
 	if m.FieldCleared(comfynode.FieldCategory) {
 		fields = append(fields, comfynode.FieldCategory)
 	}
@@ -2872,6 +3006,12 @@ func (m *ComfyNodeMutation) FieldCleared(name string) bool {
 // error if the field is not defined in the schema.
 func (m *ComfyNodeMutation) ClearField(name string) error {
 	switch name {
+	case comfynode.FieldDisplayName:
+		m.ClearDisplayName()
+		return nil
+	case comfynode.FieldObjectInfo:
+		m.ClearObjectInfo()
+		return nil
 	case comfynode.FieldCategory:
 		m.ClearCategory()
 		return nil
@@ -2918,6 +3058,12 @@ func (m *ComfyNodeMutation) ResetField(name string) error {
 		return nil
 	case comfynode.FieldNodeVersionID:
 		m.ResetNodeVersionID()
+		return nil
+	case comfynode.FieldDisplayName:
+		m.ResetDisplayName()
+		return nil
+	case comfynode.FieldObjectInfo:
+		m.ResetObjectInfo()
 		return nil
 	case comfynode.FieldCategory:
 		m.ResetCategory()

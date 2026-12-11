@@ -106,7 +106,7 @@ func TestLocalNodeRestorePublication(t *testing.T) {
 	requireNodeStatus(schema.NodeStatusDeleted)
 
 	// Obtain the restore URL through the management form's authenticated API.
-	admin, err := handler.NewSelfhostedAdminHandler("", "test-password", base, impl.DripStrictServerImplementation)
+	admin, err := handler.NewSelfhostedAdminHandler("", "test-password", "", base, impl.DripStrictServerImplementation)
 	require.NoError(t, err)
 	login := httptest.NewRequest(http.MethodPost, handler.SelfhostedAdminPath+"/session", strings.NewReader(`{"accessKey":"test-password"}`))
 	login.Header.Set("Origin", origin)

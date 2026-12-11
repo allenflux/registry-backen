@@ -96,13 +96,15 @@ func (ComfyNodeExtractStatus) Values() (types []string) {
 		string(ComfyNodeExtractStatusPending),
 		string(ComfyNodeExtractStatusFailed),
 		string(ComfyNodeExtractStatusSuccess),
+		string(ComfyNodeExtractStatusVerified),
 	}
 }
 
 const (
-	ComfyNodeExtractStatusPending = "pending"
-	ComfyNodeExtractStatusFailed  = "failed"
-	ComfyNodeExtractStatusSuccess = "success"
+	ComfyNodeExtractStatusPending  = "pending"
+	ComfyNodeExtractStatusFailed   = "failed"
+	ComfyNodeExtractStatusSuccess  = "success"
+	ComfyNodeExtractStatusVerified = "verified"
 )
 
 type ComfyNodeCloudBuildInfo struct {

@@ -107,6 +107,7 @@ func main() {
 		AWSNodePackBucket:                    os.Getenv("AWS_NODE_PACK_BUCKET"),
 		RegistryAdminKey:                     os.Getenv("REGISTRY_ADMIN_KEY"),
 		RegistryAdminPassword:                os.Getenv("REGISTRY_ADMIN_PASSWORD"),
+		RegistryNodeVerifierKey:              os.Getenv("REGISTRY_NODE_VERIFIER_KEY"),
 		MixpanelToken:                        os.Getenv("MIXPANEL_TOKEN"),
 		PubSubTopic:                          os.Getenv("PUBSUB_TOPIC"),
 		NewRelicLicenseKey:                   os.Getenv("NEW_RELIC_LICENSE_KEY"),

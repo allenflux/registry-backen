@@ -10,6 +10,7 @@ import shutil
 import stat
 import tempfile
 import tomllib
+import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
@@ -95,6 +96,109 @@ def http_url(url):
     return url
 
 
+MAX_NODE_MANIFEST_BYTES = 2 << 20
+MAX_NODE_SCHEMA_BYTES = 256 << 10
+MAX_OBJECT_INFO_BYTES = 32 << 20
+MAX_MANIFEST_NODES = 512
+
+
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key in object_info JSON")
+        result[key] = value
+    return result
+
+
+def load_object_info(reader, limit):
+    payload = reader.read(limit + 1)
+    if len(payload) > limit:
+        raise ValueError("object_info response exceeds its size limit")
+    data = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_json_object)
+    if not isinstance(data, dict):
+        raise ValueError("object_info must be a JSON object keyed by node ID")
+    return data
+
+
+def encode_manifest_json(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def valid_node_label(value, limit):
+    return (
+        isinstance(value, str)
+        and len(value.encode("utf-8")) <= limit
+        and all(unicodedata.category(character) != "Cc" for character in value)
+    )
+
+
+def check_manifest_schema(value, depth=3):
+    # The schema is one object inside a nodes entry inside the manifest.
+    if depth > 64:
+        raise ValueError("object_info schema exceeds the manifest nesting limit")
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if "\0" in key:
+                raise ValueError("object_info contains a NUL in a JSON key")
+            check_manifest_schema(child, depth + 1)
+    elif isinstance(value, list):
+        for child in value:
+            check_manifest_schema(child, depth + 1)
+    elif isinstance(value, str) and "\0" in value:
+        raise ValueError("object_info contains a NUL in a JSON string")
+    elif type(value) is int and len(str(value)) > 128:
+        raise ValueError("object_info contains a number outside the manifest limit")
+
+
+def write_node_manifest(out, node_ids, object_info_file=None, comfy_url=None):
+    if not node_ids or len(node_ids) > MAX_MANIFEST_NODES or len(set(node_ids)) != len(node_ids):
+        raise ValueError("pass between 1 and 512 distinct --node-id arguments")
+    for node_id in node_ids:
+        if not valid_node_label(node_id, 256) or not node_id.strip():
+            raise ValueError(f"invalid ComfyUI node ID: {node_id!r}")
+
+    if (object_info_file is None) == (comfy_url is None):
+        raise ValueError("choose either an object_info file or a trusted ComfyUI URL")
+    if object_info_file is not None:
+        with object_info_file.open("rb") as reader:
+            snapshot = load_object_info(reader, MAX_OBJECT_INFO_BYTES)
+    else:
+        base = http_url(comfy_url).rstrip("/")
+        if urlsplit(base).query:
+            raise ValueError("ComfyUI URL must be a base URL")
+
+    nodes = []
+    for node_id in node_ids:
+        if object_info_file is None:
+            request = Request(f"{base}/object_info/{quote(node_id, safe='')}",
+                              headers={"Accept": "application/json"})
+            with urlopen(request, timeout=15) as reader:
+                snapshot = load_object_info(reader, MAX_NODE_SCHEMA_BYTES + 2048)
+        schema = snapshot.get(node_id)
+        if not isinstance(schema, dict) or schema.get("name") != node_id:
+            raise ValueError(f"object_info did not contain a matching schema for {node_id!r}")
+        check_manifest_schema(schema)
+        if len(encode_manifest_json(schema)) > MAX_NODE_SCHEMA_BYTES:
+            raise ValueError(f"object_info schema exceeds 256 KiB for {node_id!r}")
+        entry = {"id": node_id}
+        for target, source in (("name", "display_name"), ("category", "category")):
+            label = schema.get(source)
+            if label and valid_node_label(label, 512):
+                entry[target] = label
+        entry["schema"] = schema
+        nodes.append(entry)
+
+    payload = encode_manifest_json({"version": 1, "nodes": nodes}) + b"\n"
+    if len(payload) > MAX_NODE_MANIFEST_BYTES:
+        raise ValueError("manifest exceeds 2 MiB")
+    with tempfile.TemporaryDirectory(dir=out.parent) as staging:
+        pending = Path(staging) / out.name
+        pending.write_bytes(payload)
+        pending.replace(out)
+    return len(nodes)
+
+
 def publish(archive, registry, token):
     registry = http_url(registry).rstrip("/")
     if urlsplit(registry).query:
@@ -162,6 +266,12 @@ def main():
     builder = commands.add_parser("build", help="package the contents of a prepared node directory")
     builder.add_argument("source", type=Path)
     builder.add_argument("--out", required=True, type=Path)
+    manifest = commands.add_parser("manifest", help="capture explicit node schemas from trusted ComfyUI")
+    source = manifest.add_mutually_exclusive_group(required=True)
+    source.add_argument("--object-info-file", type=Path, help="saved ComfyUI /object_info JSON")
+    source.add_argument("--comfy-url", help="trusted ComfyUI base URL")
+    manifest.add_argument("--node-id", action="append", required=True, help="exact node class ID; repeat for each node")
+    manifest.add_argument("--out", type=Path, required=True, help="write the staged root comfy-nodes.json")
     publisher = commands.add_parser("publish", help="upload an existing ZIP using COMFY_REGISTRY_TOKEN")
     publisher.add_argument("archive", type=Path)
     publisher.add_argument("--registry", required=True, help="private Registry API base URL")
@@ -170,6 +280,9 @@ def main():
         if args.command == "build":
             path, digest = build(args.source, args.out)
             print(f"{digest}  {path}")
+        elif args.command == "manifest":
+            count = write_node_manifest(args.out, args.node_id, args.object_info_file, args.comfy_url)
+            print(f"Captured {count} node schemas in {args.out}")
         else:
             name, version, digest = publish(args.archive, args.registry, os.getenv("COMFY_REGISTRY_TOKEN"))
             print(f"Uploaded {name}@{version}  SHA-256 {digest}")

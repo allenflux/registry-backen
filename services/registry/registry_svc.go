@@ -193,6 +193,7 @@ func (s *RegistryService) ListNodes(
 				node.NameContainsFold(filter.Search),
 				node.DescriptionContainsFold(filter.Search),
 				node.AuthorContainsFold(filter.Search),
+				node.HasVersionsWith(s.indexedComfyVersion(comfynode.NameContainsFold(filter.Search))),
 			))
 		}
 
@@ -830,6 +831,7 @@ func (s *RegistryService) MarkComfyNodeExtractionFailed(
 		Where(
 			nodeversion.NodeIDEQ(nodeID),
 			nodeversion.VersionEQ(nodeVersion),
+			nodeversion.ComfyNodeExtractStatusNEQ(schema.ComfyNodeExtractStatusVerified),
 		).
 		SetComfyNodeExtractStatus(schema.ComfyNodeExtractStatusFailed)
 	if info != nil {
@@ -860,7 +862,7 @@ func (s *RegistryService) CreateComfyNodes(
 		}
 
 		// Return an error if comfy nodes already exist for this NodeVersion
-		if len(nv.Edges.ComfyNodes) > 0 {
+		if len(nv.Edges.ComfyNodes) > 0 || nv.ComfyNodeExtractStatus == schema.ComfyNodeExtractStatusVerified {
 			return ErrComfyNodesAlreadyExist
 		}
 
@@ -937,10 +939,8 @@ func (s *RegistryService) GetComfyNode(
 	defer tracing.TraceDefaultSegment(ctx, "RegistryService.GetComfyNode")()
 
 	// Query the NodeVersion with the given nodeID and nodeVersion, ensuring extraction status is success
-	nv, err := client.NodeVersion.Query().
-		Where(nodeversion.VersionEQ(nodeVersion)).
-		Where(nodeversion.NodeIDEQ(nodeID)).
-		Where(nodeversion.ComfyNodeExtractStatusEQ(schema.ComfyNodeExtractStatusSuccess)).
+	nv, err := s.comfyNodesVersionQuery(client, nodeID, nodeVersion).
+		Where(nodeversion.ComfyNodeExtractStatusEQ(s.ComfyNodeIndexStatus())).
 		WithComfyNodes(func(cnq *ent.ComfyNodeQuery) {
 			// Filter to find the specific comfy node by name
 			cnq.Where(comfynode.NameEQ(comfyNodeName))

@@ -155,7 +155,7 @@ func (s *Server) Start() error {
 	generated.RegisterHandlers(e, wrapped)
 
 	if s.Config.DripEnv == "selfhosted" {
-		admin, err := handler.NewSelfhostedAdminHandler(s.Config.RegistryAdminKey, s.Config.RegistryAdminPassword, s.Config.NodePackBaseURL, impl)
+		admin, err := handler.NewSelfhostedAdminHandler(s.Config.RegistryAdminKey, s.Config.RegistryAdminPassword, s.Config.RegistryNodeVerifierKey, s.Config.NodePackBaseURL, impl)
 		if err != nil {
 			return err
 		}

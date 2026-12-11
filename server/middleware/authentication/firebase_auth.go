@@ -44,9 +44,10 @@ func FirebaseAuthMiddleware(entClient *ent.Client) echo.MiddlewareFunc {
 		regexp.MustCompile(`^/nodes/reindex$`):                                {"POST"},
 		regexp.MustCompile(`^/publishers/[^/]+/ban$`):                         {"POST"},
 		regexp.MustCompile(`^/publishers/[^/]+/nodes/[^/]+/ban$`):             {"POST"},
-		regexp.MustCompile(`^/nodes/[^/]+/versions/[^/]+/comfy-nodes$`):       {"POST"},
+		regexp.MustCompile(`^/nodes/[^/]+/versions/[^/]+/comfy-nodes$`):       {"GET", "POST"},
 		regexp.MustCompile(`^/nodes/[^/]+/versions/[^/]+/comfy-nodes/[^/]+$`): {"GET"},
 		regexp.MustCompile(`^/comfy-nodes/backfill$`):                         {"POST"},
+		regexp.MustCompile(`^/comfy-nodes/resolve$`):                          {"GET"},
 	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {

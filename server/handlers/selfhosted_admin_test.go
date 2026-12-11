@@ -30,7 +30,7 @@ func testSelfhostedAdminSession(t *testing.T, key, password, credential string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	router, err := NewSelfhostedAdminHandler(key, password, base, nil)
+	router, err := NewSelfhostedAdminHandler(key, password, "", base, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func testSelfhostedAdminSession(t *testing.T, key, password, credential string) 
 
 func TestSelfhostedAdminDisabledByDefault(t *testing.T) {
 	t.Parallel()
-	router, err := NewSelfhostedAdminHandler("", "", nil, nil)
+	router, err := NewSelfhostedAdminHandler("", "", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestSelfhostedAdminDisabledByDefault(t *testing.T) {
 	if publish.Code != http.StatusServiceUnavailable {
 		t.Fatalf("publish on disabled management: %d", publish.Code)
 	}
-	if _, err := NewSelfhostedAdminHandler("invalid", "", nil, nil); err == nil {
+	if _, err := NewSelfhostedAdminHandler("invalid", "", "", nil, nil); err == nil {
 		t.Fatal("invalid admin key unexpectedly accepted")
 	}
 }
@@ -140,12 +140,12 @@ func TestSelfhostedAdminPasswordConfiguration(t *testing.T) {
 		{name: "insecure origin", password: "12345678", base: &url.URL{Scheme: "http", Host: base.Host}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := NewSelfhostedAdminHandler(tc.key, tc.password, tc.base, nil); err == nil {
+			if _, err := NewSelfhostedAdminHandler(tc.key, tc.password, "", tc.base, nil); err == nil {
 				t.Fatal("invalid admin configuration unexpectedly accepted")
 			}
 		})
 	}
-	if _, err := NewSelfhostedAdminHandler("", strings.Repeat("é", 4), base, nil); err != nil {
+	if _, err := NewSelfhostedAdminHandler("", strings.Repeat("é", 4), "", base, nil); err != nil {
 		t.Fatalf("8-byte admin password rejected: %v", err)
 	}
 }

@@ -1224,7 +1224,7 @@ paths:
             default: 10
         - in: query
           name: search
-          description: Keyword to search the nodes
+          description: Case-insensitive match against package metadata and indexed ComfyUI node class IDs.
           required: false
           schema:
             type: string
@@ -1792,6 +1792,42 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
   /nodes/{nodeId}/versions/{version}/comfy-nodes:
+    get:
+      summary: List the ComfyUI node types registered by a package version
+      operationId: ListComfyNodes
+      security: []
+      tags:
+        - ComfyNodes
+      parameters:
+        - in: path
+          name: nodeId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: version
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Known node types and whether metadata has been indexed for this version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListComfyNodesResponse'
+        '404':
+          description: Published version not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     post:
       summary: create comfy-nodes for certain node
       operationId: CreateComfyNodes
@@ -1892,6 +1928,41 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Version not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /comfy-nodes/resolve:
+    get:
+      summary: Resolve an exact ComfyUI workflow class type to installable package versions
+      operationId: ResolveComfyNode
+      security: []
+      tags:
+        - ComfyNodes
+      parameters:
+        - in: query
+          name: class_type
+          required: true
+          description: Exact, case-sensitive ComfyUI workflow class_type. Must be nonblank UTF-8, at most 256 bytes, and contain no NUL characters.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+      responses:
+        '200':
+          description: Newest matching installable version per package, or an empty array
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResolveComfyNodeResponse'
+        '400':
+          description: Missing, blank or invalid class_type
           content:
             application/json:
               schema:
@@ -2264,6 +2335,61 @@ components:
         node_id:
           type: string
           description: The unique identifier of the node.
+    ResolveComfyNodeResponse:
+      type: object
+      required:
+        - candidates
+      properties:
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComfyNodePackageCandidate'
+    ComfyNodePackageCandidate:
+      type: object
+      required:
+        - node_id
+        - version
+      properties:
+        node_id:
+          type: string
+          description: Registry package identifier.
+        version:
+          type: string
+          description: Exact version to pass to the Registry install endpoint.
+        name:
+          type: string
+          description: Package display name, if available.
+    ListComfyNodesResponse:
+      type: object
+      required:
+        - nodes
+        - indexed
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/VersionComfyNode'
+        indexed:
+          type: boolean
+          description: Whether node metadata has been indexed for the version. An unindexed version returns an empty list.
+    VersionComfyNode:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: string
+          description: The registered ComfyUI workflow class_type.
+        name:
+          type: string
+          description: Display name, if known.
+        category:
+          type: string
+          description: ComfyUI menu category, if known.
+        schema:
+          type: object
+          description: ComfyUI node information, if available.
+          additionalProperties: true
     ComfyNode:
       type: object
       properties:
